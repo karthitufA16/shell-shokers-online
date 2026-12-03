@@ -45,26 +45,36 @@ export class MultiplayerClient {
   private pingInterval: number | null = null;
   private disposed = false;
   private callbacks: MultiplayerClientCallbacks = {};
-  private profile: { name: string; primary: PrimaryId; secondary: SecondaryId } = {
+  private profile: {
+    name: string;
+    primary: PrimaryId;
+    secondary: SecondaryId;
+    subscriberId?: string;
+  } = {
     name: 'STRIKER',
     primary: 'assault_rifle',
     secondary: 'revolver',
   };
-  private pendingInviteRoom: string | null = null;
+  private pendingServerId: string | null = null;
   public playerId: string | null = null;
 
   public setCallbacks(cb: MultiplayerClientCallbacks): void {
     this.callbacks = cb;
   }
 
-  public connect(initialProfile: { name: string; primary: PrimaryId; secondary: SecondaryId }): void {
+  public connect(initialProfile: {
+    name: string;
+    primary: PrimaryId;
+    secondary: SecondaryId;
+    subscriberId?: string;
+  }): void {
     this.profile = initialProfile;
     this.disposed = false;
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
-      const roomParam = urlParams.get('room');
-      if (roomParam) {
-        this.pendingInviteRoom = roomParam.trim().toUpperCase();
+      const serverParam = urlParams.get('server');
+      if (serverParam) {
+        this.pendingServerId = serverParam.trim();
       }
     }
     this.openSocket();
@@ -97,11 +107,12 @@ export class MultiplayerClient {
           name: this.profile.name,
           primary: this.profile.primary,
           secondary: this.profile.secondary,
+          subscriberId: this.profile.subscriberId,
         });
-        if (this.pendingInviteRoom) {
-          const code = this.pendingInviteRoom;
-          this.pendingInviteRoom = null;
-          this.joinRoom(code);
+        if (this.pendingServerId) {
+          const serverId = this.pendingServerId;
+          this.pendingServerId = null;
+          this.joinServer(serverId);
         }
         if (this.pingInterval !== null) window.clearInterval(this.pingInterval);
         this.pingInterval = window.setInterval(() => {
@@ -216,28 +227,34 @@ export class MultiplayerClient {
     }
   }
 
-  public updateProfile(name: string, primary: PrimaryId, secondary: SecondaryId): void {
-    this.profile = { name, primary, secondary };
-    this.send({ type: 'set_profile', name, primary, secondary });
+  public updateProfile(
+    name: string,
+    primary: PrimaryId,
+    secondary: SecondaryId,
+    subscriberId?: string
+  ): void {
+    this.profile = { name, primary, secondary, subscriberId };
+    this.send({ type: 'set_profile', name, primary, secondary, subscriberId });
   }
 
-  public refreshRooms(): void {
-    this.send({ type: 'list_rooms' });
+  public refreshServers(): void {
+    this.send({ type: 'list_servers' });
   }
 
-  public createRoom(params: {
+  public createServer(params: {
     name?: string;
+    region?: string;
     mapId: MapId;
     teamSize: TeamSize;
     difficulty: DifficultyId;
     fillBots: boolean;
     autoStart?: boolean;
   }): void {
-    this.send({ type: 'create_room', ...params });
+    this.send({ type: 'create_server', ...params });
   }
 
-  public joinRoom(code: string): void {
-    this.send({ type: 'join_room', code: code.trim().toUpperCase() });
+  public joinServer(serverId: string): void {
+    this.send({ type: 'join_server', serverId: serverId.trim() });
   }
 
   public quickJoin(params: {
@@ -249,17 +266,17 @@ export class MultiplayerClient {
     this.send({ type: 'quick_join', ...params });
   }
 
-  public leaveRoom(): void {
-    this.send({ type: 'leave_room' });
+  public leaveServer(): void {
+    this.send({ type: 'leave_server' });
   }
 
-  public updateRoomSettings(params: {
+  public updateServerSettings(params: {
     mapId?: MapId;
     teamSize?: TeamSize;
     difficulty?: DifficultyId;
     fillBots?: boolean;
   }): void {
-    this.send({ type: 'update_room', ...params });
+    this.send({ type: 'update_server', ...params });
   }
 
   public switchTeam(team?: MpTeam): void {

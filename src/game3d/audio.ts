@@ -308,6 +308,27 @@ class RivalsAudioEngine {
       this.playBandNoise(0.28, 2800, 0.85, 0.16 * att);
       this.playPunchOsc(ctx, now, 130, 32, 0.28, 0.28 * att, 'sawtooth');
       this.playMechanicalClick(ctx, now + 0.04, 720, 0.05 * att);
+    } else if (kind === 'plasma_railgun') {
+      // Hyper-velocity electromagnetic rail snap + harmonic beam sweep
+      this.playBandNoise(0.18, 3400, 1.5, 0.24 * att);
+      this.playPunchOsc(ctx, now, 880, 92, 0.24, 0.22 * att, 'sawtooth');
+      this.playPunchOsc(ctx, now + 0.015, 220, 48, 0.2, 0.19 * att, 'triangle');
+      this.playMechanicalClick(ctx, now + 0.14, 2600, 0.04 * att);
+    } else if (kind === 'cryo_cannon') {
+      // Pressurized cryo-plasma blast + crystalline hiss
+      this.playBandNoise(0.3, 1800, 0.8, 0.25 * att);
+      this.playBandNoise(0.22, 4200, 1.1, 0.14 * att);
+      this.playPunchOsc(ctx, now, 195, 42, 0.24, 0.24 * att, 'triangle');
+      this.playMechanicalClick(ctx, now + 0.08, 1550, 0.04 * att);
+    } else if (kind === 'void_smg') {
+      // Tight high-RPM futuristic submachine laser snap
+      this.playBandNoise(0.045, 2900, 1.3, 0.12 * att);
+      this.playPunchOsc(ctx, now, 420, 110, 0.05, 0.11 * att, 'triangle');
+    } else if (kind === 'cyber_deagle') {
+      // Heavy .50 cal metallic boom + sharp slide crack
+      this.playBandNoise(0.18, 1350, 0.85, 0.24 * att);
+      this.playPunchOsc(ctx, now, 220, 46, 0.18, 0.22 * att, 'sawtooth');
+      this.playMechanicalClick(ctx, now + 0.04, 2700, 0.04 * att);
     } else if (kind === 'sniper') {
       // Heavy supersonic crack + deep sub punch + metallic bolt echo
       this.playBandNoise(0.28, 1200, 0.7, 0.28 * att);

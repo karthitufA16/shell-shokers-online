@@ -16,7 +16,15 @@ import type {
   MpTeam,
   ServerMessage,
 } from './src/game3d/multiplayerTypes.ts';
-import type { DifficultyId, MapId, PrimaryId, SecondaryId, TeamSize } from './src/game3d/types.ts';
+import type {
+  DifficultyId,
+  MapId,
+  PrimaryId,
+  SecondaryId,
+  SubscriptionPlanId,
+  SubscriptionStatus,
+  TeamSize,
+} from './src/game3d/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,10 +34,87 @@ const ROUNDS_TO_WIN = 5;
 const ROUND_DURATION_SEC = 90;
 const QUIZ_GATE_DURATION_SEC = 18;
 const ROUND_END_DURATION_SEC = 3.2;
+const MAX_SERVER_MEMBERS = 12;
 
 const VALID_MAPS = new Set<MapId>(['arena', 'construction', 'hydro', 'splash', 'docks']);
 const VALID_DIFFS = new Set<DifficultyId>(['rookie', 'ranked', 'nemesis']);
-const VALID_TEAM_SIZES = new Set<TeamSize>([1, 2, 3, 4, 5]);
+const VALID_TEAM_SIZES = new Set<TeamSize>([1, 2, 3, 4, 5, 6]);
+const VALID_PRIMARY = new Set<PrimaryId>([
+  'assault_rifle',
+  'burst_rifle',
+  'sniper',
+  'shotgun',
+  'rpg',
+  'plasma_railgun',
+  'void_smg',
+  'cryo_cannon',
+]);
+const VALID_SECONDARY = new Set<SecondaryId>([
+  'revolver',
+  'handgun',
+  'uzi',
+  'cyber_deagle',
+]);
+const PREMIUM_PRIMARY = new Set<PrimaryId>(['plasma_railgun', 'void_smg', 'cryo_cannon']);
+const PREMIUM_SECONDARY = new Set<SecondaryId>(['cyber_deagle']);
+const SUBSCRIBER_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+
+const SUBSCRIPTION_DATA_DIR = path.resolve(__dirname, 'data');
+const SUBSCRIPTION_FILE = path.join(SUBSCRIPTION_DATA_DIR, 'subscriptions.json');
+
+const subscriptionStore = new Map<string, SubscriptionStatus>();
+
+function loadSubscriptionsFromDisk(): void {
+  try {
+    if (!fs.existsSync(SUBSCRIPTION_FILE)) return;
+    const raw = fs.readFileSync(SUBSCRIPTION_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, SubscriptionStatus>;
+    for (const [key, val] of Object.entries(parsed)) {
+      if (val && typeof val.subscriberId === 'string') {
+        subscriptionStore.set(key, val);
+      }
+    }
+  } catch (err) {
+    console.warn('[Subscription] Could not read subscriptions store:', err);
+  }
+}
+
+function saveSubscriptionsToDisk(): void {
+  try {
+    fs.mkdirSync(SUBSCRIPTION_DATA_DIR, { recursive: true });
+    const obj: Record<string, SubscriptionStatus> = {};
+    for (const [k, v] of subscriptionStore.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(SUBSCRIPTION_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[Subscription] Could not persist subscriptions store:', err);
+  }
+}
+
+function getEffectiveSubscription(subscriberId: string): SubscriptionStatus {
+  const existing = subscriptionStore.get(subscriberId);
+  if (!existing) {
+    return {
+      active: false,
+      plan: null,
+      subscriberId,
+      holderName: '',
+      cardLast4: null,
+      startedAt: null,
+      renewsAt: null,
+    };
+  }
+  const notExpired =
+    Boolean(existing.active) &&
+    (!existing.renewsAt || Date.parse(existing.renewsAt) > Date.now());
+  return { ...existing, active: notExpired };
+}
+
+function hasActiveSubscription(subscriberId?: string): boolean {
+  if (!subscriberId || !SUBSCRIBER_ID_RE.test(subscriberId)) return false;
+  return getEffectiveSubscription(subscriberId).active;
+}
 
 const MAP_SPAWN_Z: Record<MapId, number> = {
   arena: 29,
@@ -45,13 +130,16 @@ interface ClientSession {
   name: string;
   primary: PrimaryId;
   secondary: SecondaryId;
-  roomCode: string | null;
+  subscriberId?: string;
+  serverId: string | null;
   lastAliveAt: number;
 }
 
 interface ServerRoom {
-  code: string;
+  serverId: string;
   name: string;
+  region: string;
+  persistent: boolean;
   hostId: string;
   mapId: MapId;
   teamSize: TeamSize;
@@ -77,16 +165,12 @@ interface ServerRoom {
 const sessions = new Map<string, ClientSession>();
 const rooms = new Map<string, ServerRoom>();
 
-function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  for (let attempt = 0; attempt < 20; attempt++) {
-    let code = '';
-    for (let i = 0; i < 5; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
-    if (!rooms.has(code)) return code;
+function generateServerId(): string {
+  for (let i = 0; i < 20; i++) {
+    const id = `srv-${crypto.randomBytes(3).toString('hex')}`;
+    if (!rooms.has(id)) return id;
   }
-  return crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 5);
+  return `srv-${Date.now().toString(36)}`;
 }
 
 function safeSend(ws: WebSocket, msg: ServerMessage): void {
@@ -100,27 +184,34 @@ function getRoomSummaries(): MpRoomSummary[] {
   for (const room of rooms.values()) {
     const host = room.players.get(room.hostId);
     list.push({
-      code: room.code,
+      serverId: room.serverId,
       name: room.name,
-      hostName: host?.name ?? 'Commander',
+      region: room.region,
+      persistent: room.persistent,
+      hostName: room.persistent ? 'DEDICATED' : host?.name ?? 'COMMANDER',
       mapId: room.mapId,
       teamSize: room.teamSize,
       difficulty: room.difficulty,
       fillBots: room.fillBots,
       phase: room.phase,
       playerCount: room.players.size,
-      maxHumans: room.teamSize * 2,
+      maxMembers: MAX_SERVER_MEMBERS,
       alphaRounds: room.alphaRounds,
       omegaRounds: room.omegaRounds,
     });
   }
-  return list.sort((a, b) => b.playerCount - a.playerCount);
+  return list.sort((a, b) => {
+    if (b.playerCount !== a.playerCount) return b.playerCount - a.playerCount;
+    return Number(b.persistent) - Number(a.persistent);
+  });
 }
 
 function toRoomSnapshot(room: ServerRoom): MpRoomSnapshot {
   return {
-    code: room.code,
+    serverId: room.serverId,
     name: room.name,
+    region: room.region,
+    persistent: room.persistent,
     hostId: room.hostId,
     mapId: room.mapId,
     teamSize: room.teamSize,
@@ -137,6 +228,7 @@ function toRoomSnapshot(room: ServerRoom): MpRoomSnapshot {
     roundBanner: room.roundBanner,
     orbActive: room.orbActive,
     orbRespawnTimer: room.orbRespawnTimer,
+    maxMembers: MAX_SERVER_MEMBERS,
     players: Array.from(room.players.values()),
     bots: room.bots,
     killFeed: room.killFeed,
@@ -159,7 +251,7 @@ function broadcastLobbyRooms(): void {
   const summaries = getRoomSummaries();
   const payload = JSON.stringify({ type: 'rooms_list', rooms: summaries } satisfies ServerMessage);
   for (const sess of sessions.values()) {
-    if (!sess.roomCode && sess.ws.readyState === WebSocket.OPEN) {
+    if (!sess.serverId && sess.ws.readyState === WebSocket.OPEN) {
       sess.ws.send(payload);
     }
   }
@@ -171,7 +263,7 @@ function spawnPositionForPlayer(
   indexInTeam: number
 ): { x: number; z: number; yaw: number } {
   const spawnZ = MAP_SPAWN_Z[mapId] ?? 29;
-  const xOffsets = [0, -4.2, 4.2, -8.4, 8.4];
+  const xOffsets = [-10.5, -6.3, -2.1, 2.1, 6.3, 10.5];
   const ox = xOffsets[indexInTeam % xOffsets.length];
   if (team === 'alpha') {
     return { x: ox, z: spawnZ, yaw: 0 };
@@ -187,12 +279,12 @@ function buildInitialBotsForRoom(room: ServerRoom): MpBotSnapshot[] {
   const neededOmega = Math.max(0, room.teamSize - omegaHumans);
   const spawnZ = MAP_SPAWN_Z[room.mapId] ?? 29;
 
-  const alphaNames = ['VANGUARD', 'CYBER-A', 'PULSE-A', 'NOVA-A', 'SPECTER'];
-  const omegaNames = ['CRIMSON', 'NEMESIS', 'VIPER-X', 'APEX-O', 'RAVEN-9'];
+  const alphaNames = ['VANGUARD', 'CYBER-A', 'PULSE-A', 'NOVA-A', 'SPECTER', 'FALCON-A'];
+  const omegaNames = ['CRIMSON', 'NEMESIS', 'VIPER-X', 'APEX-O', 'RAVEN-9', 'REAPER-O'];
+  const xOffsets = [-10.5, -6.3, -2.1, 2.1, 6.3, 10.5];
   const result: MpBotSnapshot[] = [];
 
   for (let i = 0; i < neededAlpha; i++) {
-    const xOffsets = [-4.2, 4.2, -8.4, 8.4, 0];
     result.push({
       id: `bot-alpha-${i}`,
       name: alphaNames[i % alphaNames.length],
@@ -210,7 +302,6 @@ function buildInitialBotsForRoom(room: ServerRoom): MpBotSnapshot[] {
     });
   }
   for (let i = 0; i < neededOmega; i++) {
-    const xOffsets = [0, -4.2, 4.2, -8.4, 8.4];
     result.push({
       id: `bot-omega-${i}`,
       name: omegaNames[i % omegaNames.length],
@@ -230,6 +321,83 @@ function buildInitialBotsForRoom(room: ServerRoom): MpBotSnapshot[] {
   return result;
 }
 
+function seedPersistentServers(): void {
+  const presets: Array<{
+    serverId: string;
+    name: string;
+    region: string;
+    mapId: MapId;
+    difficulty: DifficultyId;
+  }> = [
+    {
+      serverId: 'srv-na-east-01',
+      name: 'NA-EAST · CYBER CORE #01',
+      region: 'NA-EAST',
+      mapId: 'arena',
+      difficulty: 'ranked',
+    },
+    {
+      serverId: 'srv-na-west-02',
+      name: 'NA-WEST · SPLASH LAGOON #02',
+      region: 'NA-WEST',
+      mapId: 'splash',
+      difficulty: 'ranked',
+    },
+    {
+      serverId: 'srv-eu-west-03',
+      name: 'EU-WEST · HYDRO DOME #03',
+      region: 'EU-WEST',
+      mapId: 'hydro',
+      difficulty: 'ranked',
+    },
+    {
+      serverId: 'srv-asia-sg-04',
+      name: 'ASIA-SG · ORBITAL FOUNDRY #04',
+      region: 'ASIA-SG',
+      mapId: 'construction',
+      difficulty: 'nemesis',
+    },
+    {
+      serverId: 'srv-eu-central-05',
+      name: 'EU-CENTRAL · NEO HARBOR #05',
+      region: 'EU-CENTRAL',
+      mapId: 'docks',
+      difficulty: 'rookie',
+    },
+  ];
+
+  for (const p of presets) {
+    const room: ServerRoom = {
+      serverId: p.serverId,
+      name: p.name,
+      region: p.region,
+      persistent: true,
+      hostId: '',
+      mapId: p.mapId,
+      teamSize: 6,
+      difficulty: p.difficulty,
+      fillBots: true,
+      phase: 'LOBBY',
+      roundNumber: 1,
+      alphaRounds: 0,
+      omegaRounds: 0,
+      roundTimer: ROUND_DURATION_SEC,
+      quizTimer: QUIZ_GATE_DURATION_SEC,
+      roundEndTimer: 0,
+      roundBanner: null,
+      orbActive: true,
+      orbRespawnTimer: 0,
+      players: new Map(),
+      bots: [],
+      killFeed: [],
+      nextEventId: 1,
+      createdAt: Date.now(),
+    };
+    room.bots = buildInitialBotsForRoom(room);
+    rooms.set(p.serverId, room);
+  }
+}
+
 function pickBalancedTeam(room: ServerRoom): MpTeam {
   let alpha = 0;
   let omega = 0;
@@ -237,9 +405,10 @@ function pickBalancedTeam(room: ServerRoom): MpTeam {
     if (p.team === 'alpha') alpha += 1;
     else omega += 1;
   }
-  if (omega < alpha && omega < room.teamSize) return 'omega';
-  if (alpha < room.teamSize) return 'alpha';
-  return omega < room.teamSize ? 'omega' : alpha <= omega ? 'alpha' : 'omega';
+  const cap = MAX_SERVER_MEMBERS / 2;
+  if (omega < alpha && omega < cap) return 'omega';
+  if (alpha < cap) return 'alpha';
+  return omega < cap ? 'omega' : alpha <= omega ? 'alpha' : 'omega';
 }
 
 function enterRoundQuiz(room: ServerRoom, roundNum: number): void {
@@ -355,16 +524,32 @@ function evaluateElimination(room: ServerRoom, reasonHint: string): void {
 }
 
 function leaveCurrentRoom(session: ClientSession): void {
-  if (!session.roomCode) return;
-  const room = rooms.get(session.roomCode);
-  session.roomCode = null;
+  if (!session.serverId) return;
+  const room = rooms.get(session.serverId);
+  session.serverId = null;
   if (!room) return;
 
   room.players.delete(session.id);
   if (room.players.size === 0) {
-    rooms.delete(room.code);
+    if (room.persistent) {
+      room.hostId = '';
+      room.phase = 'LOBBY';
+      room.roundNumber = 1;
+      room.alphaRounds = 0;
+      room.omegaRounds = 0;
+      room.roundTimer = ROUND_DURATION_SEC;
+      room.quizTimer = QUIZ_GATE_DURATION_SEC;
+      room.roundEndTimer = 0;
+      room.roundBanner = null;
+      room.orbActive = true;
+      room.orbRespawnTimer = 0;
+      room.killFeed = [];
+      room.bots = buildInitialBotsForRoom(room);
+    } else {
+      rooms.delete(room.serverId);
+    }
   } else {
-    if (room.hostId === session.id) {
+    if (room.hostId === session.id || !room.hostId) {
       const nextHost = room.players.keys().next().value;
       if (nextHost) room.hostId = nextHost;
     }
@@ -378,12 +563,18 @@ function leaveCurrentRoom(session: ClientSession): void {
 }
 
 function addPlayerToRoom(session: ClientSession, room: ServerRoom): boolean {
-  if (room.players.size >= 10) {
-    safeSend(session.ws, { type: 'room_error', message: 'Room is full (10/10 players).' });
+  if (room.players.size >= MAX_SERVER_MEMBERS) {
+    safeSend(session.ws, {
+      type: 'room_error',
+      message: `Server is full (${MAX_SERVER_MEMBERS}/${MAX_SERVER_MEMBERS} members).`,
+    });
     return false;
   }
 
   leaveCurrentRoom(session);
+  if (!room.hostId || !room.players.has(room.hostId)) {
+    room.hostId = session.id;
+  }
   const team = pickBalancedTeam(room);
   const teamCount = Array.from(room.players.values()).filter((p) => p.team === team).length;
   const sp = spawnPositionForPlayer(room.mapId, team, teamCount);
@@ -418,7 +609,7 @@ function addPlayerToRoom(session: ClientSession, room: ServerRoom): boolean {
   };
 
   room.players.set(session.id, playerInfo);
-  session.roomCode = room.code;
+  session.serverId = room.serverId;
 
   if (room.phase === 'LOBBY') {
     room.bots = buildInitialBotsForRoom(room);
@@ -430,20 +621,94 @@ function addPlayerToRoom(session: ClientSession, room: ServerRoom): boolean {
 }
 
 async function bootstrap(): Promise<void> {
+  loadSubscriptionsFromDisk();
+  seedPersistentServers();
+
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       uptime: Math.round(process.uptime()),
-      activeRooms: rooms.size,
+      activeServers: rooms.size,
       connectedPlayers: sessions.size,
+      maxServerMembers: MAX_SERVER_MEMBERS,
     });
   });
 
   app.get('/api/rooms', (_req, res) => {
-    res.json({ rooms: getRoomSummaries() });
+    res.json({ rooms: getRoomSummaries(), maxServerMembers: MAX_SERVER_MEMBERS });
+  });
+
+  app.get('/api/subscription', (req, res) => {
+    const subscriberId = String(req.query.subscriberId || '').trim();
+    if (!SUBSCRIBER_ID_RE.test(subscriberId)) {
+      res.status(400).json({ error: 'Invalid subscriberId format.' });
+      return;
+    }
+    res.json({ subscription: getEffectiveSubscription(subscriberId) });
+  });
+
+  app.post('/api/subscription/subscribe', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const subscriberId = String(body.subscriberId || '').trim();
+    const plan = String(body.plan || '').trim() as SubscriptionPlanId;
+    const holderName = String(body.holderName || '').trim().slice(0, 64);
+    const digits = String(body.cardNumber || '').replace(/[\s-]/g, '');
+
+    if (!SUBSCRIBER_ID_RE.test(subscriberId)) {
+      res.status(400).json({ error: 'Invalid subscriberId format.' });
+      return;
+    }
+    if (plan !== 'monthly' && plan !== 'annual') {
+      res.status(400).json({ error: 'Plan must be monthly or annual.' });
+      return;
+    }
+    if (holderName.length < 2) {
+      res.status(400).json({ error: 'Cardholder name is required.' });
+      return;
+    }
+    if (!/^\d{13,19}$/.test(digits)) {
+      res.status(400).json({ error: 'Enter a valid 13-19 digit card number.' });
+      return;
+    }
+
+    const now = Date.now();
+    const durationDays = plan === 'annual' ? 365 : 30;
+    const record: SubscriptionStatus = {
+      active: true,
+      plan,
+      subscriberId,
+      holderName,
+      cardLast4: digits.slice(-4),
+      startedAt: new Date(now).toISOString(),
+      renewsAt: new Date(now + durationDays * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    subscriptionStore.set(subscriberId, record);
+    saveSubscriptionsToDisk();
+    res.json({ subscription: record });
+  });
+
+  app.post('/api/subscription/cancel', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const subscriberId = String(body.subscriberId || '').trim();
+    if (!SUBSCRIBER_ID_RE.test(subscriberId)) {
+      res.status(400).json({ error: 'Invalid subscriberId format.' });
+      return;
+    }
+    const next: SubscriptionStatus = {
+      active: false,
+      plan: null,
+      subscriberId,
+      holderName: '',
+      cardLast4: null,
+      startedAt: null,
+      renewsAt: null,
+    };
+    subscriptionStore.set(subscriberId, next);
+    saveSubscriptionsToDisk();
+    res.json({ subscription: next });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -475,7 +740,7 @@ async function bootstrap(): Promise<void> {
       name: `STRIKER-${playerId.slice(-3).toUpperCase()}`,
       primary: 'assault_rifle',
       secondary: 'revolver',
-      roomCode: null,
+      serverId: null,
       lastAliveAt: Date.now(),
     };
     sessions.set(playerId, session);
@@ -503,10 +768,20 @@ async function bootstrap(): Promise<void> {
       if (msg.type === 'hello' || msg.type === 'set_profile') {
         const cleanName = (msg.name || '').trim().slice(0, 16);
         if (cleanName) session.name = cleanName.toUpperCase();
-        if (msg.primary) session.primary = msg.primary;
-        if (msg.secondary) session.secondary = msg.secondary;
-        if (session.roomCode) {
-          const room = rooms.get(session.roomCode);
+        if (msg.subscriberId && SUBSCRIBER_ID_RE.test(msg.subscriberId)) {
+          session.subscriberId = msg.subscriberId;
+        }
+        const subOk = hasActiveSubscription(session.subscriberId);
+        if (msg.primary && VALID_PRIMARY.has(msg.primary)) {
+          session.primary =
+            !PREMIUM_PRIMARY.has(msg.primary) || subOk ? msg.primary : 'assault_rifle';
+        }
+        if (msg.secondary && VALID_SECONDARY.has(msg.secondary)) {
+          session.secondary =
+            !PREMIUM_SECONDARY.has(msg.secondary) || subOk ? msg.secondary : 'revolver';
+        }
+        if (session.serverId) {
+          const room = rooms.get(session.serverId);
           const p = room?.players.get(session.id);
           if (room && p) {
             p.name = session.name;
@@ -518,19 +793,22 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      if (msg.type === 'list_rooms') {
+      if (msg.type === 'list_servers') {
         safeSend(ws, { type: 'rooms_list', rooms: getRoomSummaries() });
         return;
       }
 
-      if (msg.type === 'create_room') {
+      if (msg.type === 'create_server') {
         const mapId = VALID_MAPS.has(msg.mapId) ? msg.mapId : 'splash';
-        const teamSize = VALID_TEAM_SIZES.has(msg.teamSize) ? msg.teamSize : 2;
+        const teamSize = VALID_TEAM_SIZES.has(msg.teamSize) ? msg.teamSize : 6;
         const difficulty = VALID_DIFFS.has(msg.difficulty) ? msg.difficulty : 'ranked';
-        const code = generateRoomCode();
+        const serverId = generateServerId();
+        const region = (msg.region || 'CUSTOM').trim().toUpperCase().slice(0, 12) || 'CUSTOM';
         const room: ServerRoom = {
-          code,
-          name: (msg.name || `${session.name}'S ARENA`).trim().slice(0, 26),
+          serverId,
+          name: (msg.name || `${session.name}'S SERVER`).trim().slice(0, 30),
+          region,
+          persistent: false,
           hostId: session.id,
           mapId,
           teamSize,
@@ -552,7 +830,7 @@ async function bootstrap(): Promise<void> {
           nextEventId: 1,
           createdAt: Date.now(),
         };
-        rooms.set(code, room);
+        rooms.set(serverId, room);
         addPlayerToRoom(session, room);
         if (msg.autoStart) {
           room.alphaRounds = 0;
@@ -563,11 +841,11 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      if (msg.type === 'join_room') {
-        const code = (msg.code || '').trim().toUpperCase();
-        const room = rooms.get(code);
+      if (msg.type === 'join_server') {
+        const serverId = (msg.serverId || '').trim();
+        const room = rooms.get(serverId);
         if (!room) {
-          safeSend(ws, { type: 'room_error', message: `Room ${code} not found.` });
+          safeSend(ws, { type: 'room_error', message: 'Selected server is no longer online.' });
           return;
         }
         addPlayerToRoom(session, room);
@@ -575,10 +853,9 @@ async function bootstrap(): Promise<void> {
       }
 
       if (msg.type === 'quick_join') {
-        // Join an open LOBBY or active room on preferred map/teamSize, else create one
         let targetRoom: ServerRoom | null = null;
         for (const r of rooms.values()) {
-          if (r.players.size < r.teamSize * 2 && (r.phase === 'LOBBY' || r.phase === 'ROUND_QUIZ')) {
+          if (r.players.size < MAX_SERVER_MEMBERS && (r.phase === 'LOBBY' || r.phase === 'ROUND_QUIZ')) {
             targetRoom = r;
             break;
           }
@@ -588,12 +865,14 @@ async function bootstrap(): Promise<void> {
           return;
         }
         const mapId = VALID_MAPS.has(msg.mapId) ? msg.mapId : 'splash';
-        const teamSize = VALID_TEAM_SIZES.has(msg.teamSize) ? msg.teamSize : 2;
+        const teamSize = VALID_TEAM_SIZES.has(msg.teamSize) ? msg.teamSize : 6;
         const difficulty = VALID_DIFFS.has(msg.difficulty) ? msg.difficulty : 'ranked';
-        const code = generateRoomCode();
+        const serverId = generateServerId();
         const room: ServerRoom = {
-          code,
-          name: `${session.name}'S SQUAD`,
+          serverId,
+          name: `${session.name}'S 12P SERVER`,
+          region: 'GLOBAL',
+          persistent: false,
           hostId: session.id,
           mapId,
           teamSize,
@@ -615,22 +894,22 @@ async function bootstrap(): Promise<void> {
           nextEventId: 1,
           createdAt: Date.now(),
         };
-        rooms.set(code, room);
+        rooms.set(serverId, room);
         addPlayerToRoom(session, room);
         return;
       }
 
-      if (msg.type === 'leave_room') {
+      if (msg.type === 'leave_server') {
         leaveCurrentRoom(session);
         return;
       }
 
-      const room = session.roomCode ? rooms.get(session.roomCode) : undefined;
+      const room = session.serverId ? rooms.get(session.serverId) : undefined;
       if (!room) return;
       const player = room.players.get(session.id);
       if (!player) return;
 
-      if (msg.type === 'update_room') {
+      if (msg.type === 'update_server') {
         if (room.hostId !== session.id) return;
         if (msg.mapId && VALID_MAPS.has(msg.mapId)) room.mapId = msg.mapId;
         if (msg.teamSize && VALID_TEAM_SIZES.has(msg.teamSize)) room.teamSize = msg.teamSize;

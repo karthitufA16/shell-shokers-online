@@ -173,7 +173,7 @@ export function getDefaultWeaponBuild(id: WeaponId): WeaponCustomBuild {
   if (cat === 'primary') {
     const spec = PRIMARY_WEAPONS[id as PrimaryId];
     defaultColor = hexNumToCss(spec.color);
-    defaultOptic = id === 'sniper' ? 'scope' : 'holo';
+    defaultOptic = id === 'sniper' || id === 'plasma_railgun' ? 'scope' : 'holo';
   } else if (cat === 'secondary') {
     const spec = SECONDARY_WEAPONS[id as SecondaryId];
     defaultColor = hexNumToCss(spec.color);
@@ -191,7 +191,12 @@ export function getDefaultWeaponBuild(id: WeaponId): WeaponCustomBuild {
     templateName: 'Factory Standard',
     colorHex: defaultColor,
     skin: 'standard',
-    finisher: id === 'rpg' ? 'supernova_blast' : 'plasma_burst',
+    finisher:
+      id === 'rpg' || id === 'cryo_cannon'
+        ? 'supernova_blast'
+        : id === 'plasma_railgun'
+          ? 'orbital_beam'
+          : 'plasma_burst',
     optic: defaultOptic,
     barrel: 'standard',
     magazine: 'standard',
@@ -214,9 +219,9 @@ export function getTemplatesForWeapon(id: WeaponId): WeaponTemplatePreset[] {
   const base = getDefaultWeaponBuild(id);
 
   if (cat === 'primary' || cat === 'secondary') {
-    const isSniper = id === 'sniper';
+    const isSniper = id === 'sniper' || id === 'plasma_railgun';
     const isShotgun = id === 'shotgun';
-    const isRpg = id === 'rpg';
+    const isRpg = id === 'rpg' || id === 'cryo_cannon';
     const isSecondary = cat === 'secondary';
     return [
       {

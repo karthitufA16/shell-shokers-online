@@ -68,8 +68,10 @@ export interface MpKillFeedEvent {
 }
 
 export interface MpRoomSnapshot {
-  code: string;
+  serverId: string;
   name: string;
+  region: string;
+  persistent: boolean;
   hostId: string;
   mapId: MapId;
   teamSize: TeamSize;
@@ -86,6 +88,7 @@ export interface MpRoomSnapshot {
   roundBanner: string | null;
   orbActive: boolean;
   orbRespawnTimer: number;
+  maxMembers: number;
   players: MpPlayerInfo[];
   bots: MpBotSnapshot[];
   killFeed: MpKillFeedEvent[];
@@ -93,8 +96,10 @@ export interface MpRoomSnapshot {
 }
 
 export interface MpRoomSummary {
-  code: string;
+  serverId: string;
   name: string;
+  region: string;
+  persistent: boolean;
   hostName: string;
   mapId: MapId;
   teamSize: TeamSize;
@@ -102,7 +107,7 @@ export interface MpRoomSummary {
   fillBots: boolean;
   phase: MpRoomPhase;
   playerCount: number;
-  maxHumans: number;
+  maxMembers: number;
   alphaRounds: number;
   omegaRounds: number;
 }
@@ -113,19 +118,22 @@ export type ClientMessage =
       name: string;
       primary: PrimaryId;
       secondary: SecondaryId;
+      subscriberId?: string;
     }
   | {
       type: 'set_profile';
       name: string;
       primary: PrimaryId;
       secondary: SecondaryId;
+      subscriberId?: string;
     }
   | {
-      type: 'list_rooms';
+      type: 'list_servers';
     }
   | {
-      type: 'create_room';
+      type: 'create_server';
       name?: string;
+      region?: string;
       mapId: MapId;
       teamSize: TeamSize;
       difficulty: DifficultyId;
@@ -133,8 +141,8 @@ export type ClientMessage =
       autoStart?: boolean;
     }
   | {
-      type: 'join_room';
-      code: string;
+      type: 'join_server';
+      serverId: string;
     }
   | {
       type: 'quick_join';
@@ -144,10 +152,10 @@ export type ClientMessage =
       fillBots: boolean;
     }
   | {
-      type: 'leave_room';
+      type: 'leave_server';
     }
   | {
-      type: 'update_room';
+      type: 'update_server';
       mapId?: MapId;
       teamSize?: TeamSize;
       difficulty?: DifficultyId;

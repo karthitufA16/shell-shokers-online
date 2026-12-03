@@ -12,7 +12,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Copy,
+  CreditCard,
   Crosshair,
   Crown,
   Globe,
@@ -26,7 +26,9 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Server,
   Shield,
+  ShieldCheck,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
@@ -46,6 +48,7 @@ import {
   buildMapEnvironment,
   buildRivalCharacter,
   buildRivalsViewmodel,
+  buildShootingRangeCourse,
   createMaterialPalette,
   getElevatedSurfaceAt,
   getMapBouncePads,
@@ -55,6 +58,8 @@ import {
   getMapFloorHeightAt,
   MaterialPalette,
   RivalCharacterRig,
+  ShootingRangeCourse,
+  ShootingRangeTarget,
   ViewmodelRig,
 } from '../game3d/models';
 import { MultiplayerClient, MpConnectionStatus } from '../game3d/multiplayerClient';
@@ -119,11 +124,13 @@ import {
   FinisherId,
   getXpProgress,
   isSkinUnlocked,
+  isWeaponUnlocked,
   KillFeedEntry,
   loadCareerStats,
   LoadoutConfig,
   MapId,
   MatchXpBreakdown,
+  MAX_SERVER_MEMBERS,
   MELEE_WEAPONS,
   MeleeId,
   OverheadMarker,
@@ -134,7 +141,10 @@ import {
   SECONDARY_WEAPONS,
   SecondaryId,
   ShooterState,
+  ShootingRangeStats,
   SlotIndex,
+  SubscriptionPlanId,
+  SubscriptionStatus,
   TEAM_SIZES,
   TeamRosterStatus,
   TeamSide,
@@ -450,7 +460,7 @@ export function ArenaShooter3D() {
   const [lastMatchXp, setLastMatchXp] = useState<MatchXpBreakdown | null>(null);
   const fpsRef = useRef<number>(60);
 
-  // Real-time WebSocket Multiplayer state
+  // Real-time WebSocket Dedicated Servers (up to 12 members per server)
   const [callsign, setCallsign] = useState<string>(() => {
     try {
       return window.localStorage.getItem('rivals_callsign_v1') || 'STRIKER';
@@ -458,21 +468,65 @@ export function ArenaShooter3D() {
       return 'STRIKER';
     }
   });
+  const [subscriberId] = useState<string>(() => {
+    try {
+      const existing = window.localStorage.getItem('rivals_sub_id_v1');
+      if (existing && /^[a-zA-Z0-9_-]{4,48}$/.test(existing)) return existing;
+      const generated = `sub-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+      window.localStorage.setItem('rivals_sub_id_v1', generated);
+      return generated;
+    } catch {
+      return `sub-${Math.random().toString(36).slice(2, 10)}`;
+    }
+  });
+  const [subscription, setSubscription] = useState<SubscriptionStatus>({
+    active: false,
+    plan: null,
+    subscriberId,
+    holderName: '',
+    cardLast4: null,
+    startedAt: null,
+    renewsAt: null,
+  });
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const [subPlan, setSubPlan] = useState<SubscriptionPlanId>('monthly');
+  const [subHolderName, setSubHolderName] = useState('');
+  const [subCardNumber, setSubCardNumber] = useState('');
+  const [subExpiry, setSubExpiry] = useState('');
+  const [subCvc, setSubCvc] = useState('');
+  const [subLoading, setSubLoading] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
+
   const [mpStatus, setMpStatus] = useState<MpConnectionStatus>('disconnected');
   const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
   const [mpRooms, setMpRooms] = useState<MpRoomSummary[]>([]);
   const [mpRoom, setMpRoom] = useState<MpRoomSnapshot | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
-  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [serverNameInput, setServerNameInput] = useState('');
+  const [serverRegionFilter, setServerRegionFilter] = useState<string>('ALL');
   const [fillBots, setFillBots] = useState(true);
-  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [rangeStats, setRangeStats] = useState<ShootingRangeStats>({
+    shots: 0,
+    hits: 0,
+    crits: 0,
+    damage: 0,
+    streak: 0,
+    bestStreak: 0,
+    lastTargetLabel: null,
+  });
 
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const mpRoomRef = useRef<MpRoomSnapshot | null>(null);
   const mpPlayerIdRef = useRef<string | null>(null);
+  const subscriberIdRef = useRef<string>(subscriberId);
+  const hasProPassRef = useRef<boolean>(false);
   const mpActiveRoundNumRef = useRef<number>(0);
   const mpQuizRoundNumRef = useRef<number>(0);
   const mpGameOverRecordedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    hasProPassRef.current = subscription.active;
+  }, [subscription.active]);
 
   useEffect(() => {
     saveCrosshairConfig(crosshairConfig);
@@ -505,9 +559,13 @@ export function ArenaShooter3D() {
   const weaponBuildsRef = useRef<WeaponBuildsMap>(weaponBuilds);
   const usedQuestionIdsRef = useRef<Set<string>>(loadUsedQuestionKeys());
   const onRequestNextRoundQuizRef = useRef<(roundNum: number) => void>(() => {});
+  const exitShootingRangeRef = useRef<() => void>(() => {});
 
   const apiRef = useRef<{
     prepareMatch: (cfg: LoadoutConfig) => void;
+    enterShootingRange: () => void;
+    exitShootingRange: () => void;
+    resetShootingRangeTargets: () => void;
     startTutorial: () => void;
     skipTutorialStep: () => void;
     beginRound: (roundNum: number, perk: RoundOverchargePerk | null) => void;
@@ -558,7 +616,12 @@ export function ArenaShooter3D() {
   useEffect(() => {
     loadoutRef.current = loadout;
     apiRef.current?.rebuildViewmodel(loadout, weaponBuildsRef.current);
-    mpClientRef.current?.updateProfile(callsign, loadout.primary, loadout.secondary);
+    mpClientRef.current?.updateProfile(
+      callsign,
+      loadout.primary,
+      loadout.secondary,
+      subscriberIdRef.current
+    );
   }, [loadout, callsign]);
 
   useEffect(() => {
@@ -593,6 +656,10 @@ export function ArenaShooter3D() {
   );
 
   const equipWeaponInLoadout = useCallback((wId: WeaponId) => {
+    if (!isWeaponUnlocked(wId, hasProPassRef.current)) {
+      setSubModalOpen(true);
+      return;
+    }
     const cat = getWeaponCategory(wId);
     setLoadout((prev) => {
       if (cat === 'primary') return { ...prev, primary: wId as PrimaryId };
@@ -721,7 +788,7 @@ export function ArenaShooter3D() {
         mpActiveRoundNumRef.current = 0;
         mpQuizRoundNumRef.current = 0;
         mpGameOverRecordedRef.current = false;
-        if (gameStateRef.current !== 'TITLE_MENU') {
+        if (gameStateRef.current !== 'TITLE_MENU' && gameStateRef.current !== 'SHOOTING_RANGE') {
           if (document.pointerLockElement) document.exitPointerLock?.();
           gameStateRef.current = 'TITLE_MENU';
           setGameState('TITLE_MENU');
@@ -729,6 +796,9 @@ export function ArenaShooter3D() {
       } else if (room.phase === 'ROUND_QUIZ') {
         mpActiveRoundNumRef.current = 0;
         mpGameOverRecordedRef.current = false;
+        if (gameStateRef.current === 'SHOOTING_RANGE') {
+          apiRef.current?.exitShootingRange();
+        }
         if (room.roundNumber === 1 && mpQuizRoundNumRef.current !== 1) {
           shooterAudio.stopLobbyMusic();
           setLastMatchXp(null);
@@ -743,12 +813,16 @@ export function ArenaShooter3D() {
           openRoundQuiz(room.roundNumber);
         }
       } else if (room.phase === 'PLAYING') {
+        if (gameStateRef.current === 'SHOOTING_RANGE') {
+          apiRef.current?.exitShootingRange();
+        }
         if (isRoundStart || mpActiveRoundNumRef.current !== room.roundNumber || gameStateRef.current !== 'PLAYING') {
           mpActiveRoundNumRef.current = room.roundNumber;
           shooterAudio.stopLobbyMusic();
           setWorkshopOpen(false);
           setCrosshairModalOpen(false);
           setQaModalOpen(false);
+          setSubModalOpen(false);
           apiRef.current?.beginMpRound(room);
           gameStateRef.current = 'PLAYING';
           setGameState('PLAYING');
@@ -830,6 +904,7 @@ export function ArenaShooter3D() {
       name: callsign,
       primary: loadoutRef.current.primary,
       secondary: loadoutRef.current.secondary,
+      subscriberId: subscriberIdRef.current,
     });
 
     return () => {
@@ -837,6 +912,128 @@ export function ArenaShooter3D() {
       mpClientRef.current = null;
     };
   }, [openRoundQuiz]);
+
+  // Fetch Pro Pass subscription status on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/subscription?subscriberId=${encodeURIComponent(subscriberId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { subscription?: SubscriptionStatus } | SubscriptionStatus | null) => {
+        const sub =
+          payload && 'subscription' in payload
+            ? payload.subscription ?? null
+            : (payload as SubscriptionStatus | null);
+        if (!cancelled && sub) {
+          setSubscription(sub);
+          hasProPassRef.current = Boolean(sub.active);
+          mpClientRef.current?.updateProfile(
+            callsign,
+            loadoutRef.current.primary,
+            loadoutRef.current.secondary,
+            subscriberId
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [subscriberId]);
+
+  const handleSubscribeSubmit = useCallback(async () => {
+    const cleanDigits = subCardNumber.replace(/\D/g, '');
+    if (subHolderName.trim().length < 2) {
+      setSubError('Enter cardholder full name.');
+      return;
+    }
+    if (cleanDigits.length < 13 || cleanDigits.length > 19) {
+      setSubError('Enter a valid 13–19 digit card number.');
+      return;
+    }
+    if (!/^\d{2}\/\d{2}$/.test(subExpiry.trim())) {
+      setSubError('Enter expiry in MM/YY format.');
+      return;
+    }
+    if (!/^\d{3,4}$/.test(subCvc.trim())) {
+      setSubError('Enter a 3 or 4 digit security code.');
+      return;
+    }
+    setSubLoading(true);
+    setSubError(null);
+    try {
+      const res = await fetch('/api/subscription/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscriberId,
+          plan: subPlan,
+          holderName: subHolderName.trim(),
+          cardNumber: cleanDigits,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        subscription?: SubscriptionStatus;
+      };
+      if (!res.ok) {
+        setSubError(data?.error || 'Payment authorization failed.');
+      } else if (data?.subscription) {
+        const nextSub = data.subscription;
+        setSubscription(nextSub);
+        hasProPassRef.current = Boolean(nextSub.active);
+        setSubCardNumber('');
+        setSubExpiry('');
+        setSubCvc('');
+        mpClientRef.current?.updateProfile(
+          callsign,
+          loadoutRef.current.primary,
+          loadoutRef.current.secondary,
+          subscriberId
+        );
+      }
+    } catch {
+      setSubError('Network error while activating Pro Pass.');
+    } finally {
+      setSubLoading(false);
+    }
+  }, [callsign, subCardNumber, subCvc, subExpiry, subHolderName, subPlan, subscriberId]);
+
+  const handleCancelSubscription = useCallback(async () => {
+    setSubLoading(true);
+    setSubError(null);
+    try {
+      const res = await fetch('/api/subscription/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscriberId }),
+      });
+      const data = (await res.json()) as { subscription?: SubscriptionStatus };
+      if (res.ok && data?.subscription) {
+        setSubscription(data.subscription);
+        hasProPassRef.current = false;
+        setLoadout((prev) => ({
+          ...prev,
+          primary: isWeaponUnlocked(prev.primary, false) ? prev.primary : 'assault_rifle',
+          secondary: isWeaponUnlocked(prev.secondary, false) ? prev.secondary : 'revolver',
+          melee: isWeaponUnlocked(prev.melee, false) ? prev.melee : 'katana',
+        }));
+        mpClientRef.current?.updateProfile(
+          callsign,
+          isWeaponUnlocked(loadoutRef.current.primary, false)
+            ? loadoutRef.current.primary
+            : 'assault_rifle',
+          isWeaponUnlocked(loadoutRef.current.secondary, false)
+            ? loadoutRef.current.secondary
+            : 'revolver',
+          subscriberId
+        );
+      }
+    } catch {
+      setSubError('Could not cancel subscription right now.');
+    } finally {
+      setSubLoading(false);
+    }
+  }, [callsign, subscriberId]);
 
   const handleCallsignChange = useCallback((nextName: string) => {
     const clean = nextName.toUpperCase().slice(0, 16);
@@ -846,14 +1043,19 @@ export function ArenaShooter3D() {
     } catch {
       // ignore storage errors
     }
-    mpClientRef.current?.updateProfile(clean || 'STRIKER', loadoutRef.current.primary, loadoutRef.current.secondary);
+    mpClientRef.current?.updateProfile(
+      clean || 'STRIKER',
+      loadoutRef.current.primary,
+      loadoutRef.current.secondary,
+      subscriberIdRef.current
+    );
   }, []);
 
   const handleMapSelect = useCallback((mapId: MapId) => {
     setSelectedMap(mapId);
     const room = mpRoomRef.current;
     if (room && room.hostId === mpPlayerIdRef.current) {
-      mpClientRef.current?.updateRoomSettings({ mapId });
+      mpClientRef.current?.updateServerSettings({ mapId });
     }
   }, []);
 
@@ -861,7 +1063,7 @@ export function ArenaShooter3D() {
     setTeamSize(sz);
     const room = mpRoomRef.current;
     if (room && room.hostId === mpPlayerIdRef.current) {
-      mpClientRef.current?.updateRoomSettings({ teamSize: sz });
+      mpClientRef.current?.updateServerSettings({ teamSize: sz });
     }
   }, []);
 
@@ -869,7 +1071,7 @@ export function ArenaShooter3D() {
     setDifficulty(diffId);
     const room = mpRoomRef.current;
     if (room && room.hostId === mpPlayerIdRef.current) {
-      mpClientRef.current?.updateRoomSettings({ difficulty: diffId });
+      mpClientRef.current?.updateServerSettings({ difficulty: diffId });
     }
   }, []);
 
@@ -877,14 +1079,15 @@ export function ArenaShooter3D() {
     setFillBots(next);
     const room = mpRoomRef.current;
     if (room && room.hostId === mpPlayerIdRef.current) {
-      mpClientRef.current?.updateRoomSettings({ fillBots: next });
+      mpClientRef.current?.updateServerSettings({ fillBots: next });
     }
   }, []);
 
-  const createMpRoom = useCallback(
+  const createMpServer = useCallback(
     (autoStart = false) => {
       setMpError(null);
-      mpClientRef.current?.createRoom({
+      mpClientRef.current?.createServer({
+        name: serverNameInput.trim() || undefined,
         mapId: mapRef.current,
         teamSize: teamSizeRef.current,
         difficulty: difficultyRef.current,
@@ -892,16 +1095,16 @@ export function ArenaShooter3D() {
         autoStart,
       });
     },
-    [fillBots]
+    [fillBots, serverNameInput]
   );
 
-  const joinMpRoom = useCallback((code: string) => {
-    if (!code.trim()) return;
+  const joinMpServer = useCallback((serverId: string) => {
+    if (!serverId.trim()) return;
     setMpError(null);
-    mpClientRef.current?.joinRoom(code.trim().toUpperCase());
+    mpClientRef.current?.joinServer(serverId.trim());
   }, []);
 
-  const quickJoinMpRoom = useCallback(() => {
+  const quickJoinMpServer = useCallback(() => {
     setMpError(null);
     mpClientRef.current?.quickJoin({
       mapId: mapRef.current,
@@ -911,14 +1114,33 @@ export function ArenaShooter3D() {
     });
   }, [fillBots]);
 
-  const copyInviteLink = useCallback((code: string) => {
-    const url = `${window.location.origin}?room=${code}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedInvite(true);
-    window.setTimeout(() => setCopiedInvite(false), 2000);
+  const enterShootingRange = useCallback(() => {
+    shooterAudio.stopLobbyMusic();
+    setWorkshopOpen(false);
+    setCrosshairModalOpen(false);
+    setQaModalOpen(false);
+    setSubModalOpen(false);
+    apiRef.current?.enterShootingRange();
+    gameStateRef.current = 'SHOOTING_RANGE';
+    setGameState('SHOOTING_RANGE');
+    apiRef.current?.lockPointer();
   }, []);
 
+  const exitShootingRange = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    apiRef.current?.exitShootingRange();
+    gameStateRef.current = 'TITLE_MENU';
+    setGameState('TITLE_MENU');
+  }, []);
+
+  useEffect(() => {
+    exitShootingRangeRef.current = exitShootingRange;
+  }, [exitShootingRange]);
+
   const startDuel = useCallback(() => {
+    if (gameStateRef.current === 'SHOOTING_RANGE') {
+      apiRef.current?.exitShootingRange();
+    }
     shooterAudio.stopLobbyMusic();
     setLastMatchXp(null);
     setQuizHistory([]);
@@ -937,7 +1159,8 @@ export function ArenaShooter3D() {
     }
 
     if (mpClientRef.current && mpStatus === 'connected') {
-      mpClientRef.current.createRoom({
+      mpClientRef.current.createServer({
+        name: serverNameInput.trim() || undefined,
         mapId: mapRef.current,
         teamSize: teamSizeRef.current,
         difficulty: difficultyRef.current,
@@ -950,16 +1173,20 @@ export function ArenaShooter3D() {
     // Offline fallback if WebSocket not yet connected
     apiRef.current?.prepareMatch(loadoutRef.current);
     openRoundQuiz(1);
-  }, [fillBots, mpStatus, openRoundQuiz]);
+  }, [fillBots, mpStatus, openRoundQuiz, serverNameInput]);
 
   const startTutorial = useCallback(() => {
+    if (gameStateRef.current === 'SHOOTING_RANGE') {
+      apiRef.current?.exitShootingRange();
+    }
     if (mpRoomRef.current) {
-      mpClientRef.current?.leaveRoom();
+      mpClientRef.current?.leaveServer();
     }
     shooterAudio.stopLobbyMusic();
     setWorkshopOpen(false);
     setCrosshairModalOpen(false);
     setQaModalOpen(false);
+    setSubModalOpen(false);
     apiRef.current?.startTutorial();
     gameStateRef.current = 'PLAYING';
     setGameState('PLAYING');
@@ -1088,8 +1315,11 @@ export function ArenaShooter3D() {
 
   const exitToLobby = useCallback(() => {
     if (document.pointerLockElement) document.exitPointerLock?.();
+    if (gameStateRef.current === 'SHOOTING_RANGE') {
+      apiRef.current?.exitShootingRange();
+    }
     if (mpRoomRef.current) {
-      mpClientRef.current?.leaveRoom();
+      mpClientRef.current?.leaveServer();
     }
     apiRef.current?.cancelMatch();
     quizStateRef.current = null;
@@ -1109,6 +1339,11 @@ export function ArenaShooter3D() {
           e.preventDefault();
           deployRoundFromQuiz();
         }
+        return;
+      }
+      if (gameStateRef.current === 'SHOOTING_RANGE' && (e.code === 'Tab' || e.code === 'KeyB')) {
+        e.preventDefault();
+        exitShootingRangeRef.current();
         return;
       }
       if (e.code === 'KeyH') setDockCollapsed((c) => !c);
@@ -1779,6 +2014,36 @@ export function ArenaShooter3D() {
     );
     scene.add(arenaGroup);
 
+    // Dedicated In-Game Shooting Range Course (toggled in SHOOTING_RANGE mode)
+    const rangeCourse: ShootingRangeCourse = buildShootingRangeCourse(mats, shadowTex);
+    rangeCourse.group.visible = false;
+    scene.add(rangeCourse.group);
+    const rangeStatsRef: { current: ShootingRangeStats } = {
+      current: {
+        shots: 0,
+        hits: 0,
+        crits: 0,
+        damage: 0,
+        streak: 0,
+        bestStreak: 0,
+        lastTargetLabel: null,
+      },
+    };
+    const syncRangeStats = () => {
+      setRangeStats({ ...rangeStatsRef.current });
+    };
+    const setArenaWorldVisible = (visible: boolean) => {
+      arenaGroup.visible = visible;
+      terrainMesh.visible = visible;
+      spireInstanced.visible = visible;
+      treeTrunkInst.visible = visible;
+      treeCrownInst.visible = visible;
+      grassInstanced.visible = visible;
+      pebbleInstanced.visible = visible;
+      knowledgeOrbGroup.visible = visible ? match.orbActive : false;
+      rangeCourse.group.visible = !visible;
+    };
+
     const rebuildMap = (mapId: MapId) => {
       if (currentMapId === mapId) return;
       currentMapId = mapId;
@@ -1942,8 +2207,8 @@ export function ArenaShooter3D() {
       knockdownProgress: number;
     }
 
-    const ALLY_BOT_NAMES = ['Vanguard', 'Specter', 'Kestrel', 'Atlas'];
-    const ENEMY_BOT_NAMES = ['Rival Prime', 'Viper', 'Phantom', 'Reaper', 'Titan'];
+    const ALLY_BOT_NAMES = ['Vanguard', 'Specter', 'Kestrel', 'Atlas', 'Falcon'];
+    const ENEMY_BOT_NAMES = ['Rival Prime', 'Viper', 'Phantom', 'Reaper', 'Titan', 'Scorpion'];
     const bots: BotEntity[] = [];
 
     ALLY_BOT_NAMES.forEach((name, idx) => {
@@ -2950,7 +3215,7 @@ export function ArenaShooter3D() {
 
     const syncAdsState = () => {
       const wantAds =
-        gameStateRef.current === 'PLAYING' &&
+        (gameStateRef.current === 'PLAYING' || gameStateRef.current === 'SHOOTING_RANGE') &&
         player.alive &&
         match.activeSlot <= 1 &&
         Boolean(keys['KeyE'] || match.rightDown);
@@ -2958,6 +3223,84 @@ export function ArenaShooter3D() {
         player.ads = wantAds;
         pushHud();
       }
+    };
+
+    const resolveShootingRangeCollision = (
+      pos: THREE.Vector3,
+      radius: number,
+      footY: number,
+      entityHeight = 1.95
+    ) => {
+      for (const b of rangeCourse.benches) {
+        if (footY < b.height - 0.15 && footY + entityHeight > 0.08) {
+          pushOutBoxXZ(
+            pos,
+            (b.minX + b.maxX) * 0.5,
+            (b.minZ + b.maxZ) * 0.5,
+            (b.maxX - b.minX) * 0.5,
+            (b.maxZ - b.minZ) * 0.5,
+            radius
+          );
+        }
+      }
+      pos.x = THREE.MathUtils.clamp(
+        pos.x,
+        -rangeCourse.halfX + radius + 0.55,
+        rangeCourse.halfX - radius - 0.55
+      );
+      pos.z = THREE.MathUtils.clamp(
+        pos.z,
+        -rangeCourse.halfZ + radius + 0.65,
+        rangeCourse.halfZ - radius - 0.55
+      );
+    };
+
+    const getRangeFloorHeightAt = (x: number, z: number, footY: number) => {
+      for (const b of rangeCourse.benches) {
+        if (
+          x >= b.minX - 0.15 &&
+          x <= b.maxX + 0.15 &&
+          z >= b.minZ - 0.15 &&
+          z <= b.maxZ + 0.15 &&
+          footY >= b.height - 0.35
+        ) {
+          return b.height;
+        }
+      }
+      return 0;
+    };
+
+    const damageRangeTarget = (
+      target: ShootingRangeTarget,
+      dmg: number,
+      isCrit: boolean,
+      hitPoint: THREE.Vector3
+    ) => {
+      if (target.downTimer > 0) return;
+      target.hp -= dmg;
+      target.hitFlashTimer = 0.14;
+      addDamagePopup(hitPoint, Math.round(dmg), isCrit);
+      match.hitMarker = isCrit ? 'headshot' : 'hit';
+      match.hitMarkerTimer = 0.15;
+      shooterAudio.playHitmarker(isCrit);
+
+      rangeStatsRef.current.hits += 1;
+      if (isCrit) rangeStatsRef.current.crits += 1;
+      rangeStatsRef.current.damage += Math.round(dmg);
+      rangeStatsRef.current.lastTargetLabel = target.label;
+
+      if (target.hp <= 0) {
+        target.hp = 0;
+        target.downTimer = 1.45;
+        rangeStatsRef.current.streak += 1;
+        if (rangeStatsRef.current.streak > rangeStatsRef.current.bestStreak) {
+          rangeStatsRef.current.bestStreak = rangeStatsRef.current.streak;
+        }
+        shooterAudio.playFinisher('cyber_shatter');
+        spawnShockwave(hitPoint, isCrit ? 0xfbbf24 : 0x38bdf8, 4.2);
+        spawnSparks(hitPoint, isCrit ? 0xfbbf24 : 0x38bdf8, 16);
+      }
+      syncRangeStats();
     };
 
     const selectSlot = (slot: SlotIndex) => {
@@ -2980,6 +3323,7 @@ export function ArenaShooter3D() {
       [4.2, -1.2],
       [-8.4, -2.4],
       [8.4, -2.4],
+      [-12.4, -3.2],
     ];
     const ENEMY_SPAWN_OFFSETS: ReadonlyArray<[number, number]> = [
       [0, 0],
@@ -2987,6 +3331,7 @@ export function ArenaShooter3D() {
       [4.2, 1.2],
       [-8.4, 2.4],
       [8.4, 2.4],
+      [12.4, 3.2],
     ];
 
     const resetBotPose = (bot: BotEntity, x: number, z: number, yaw: number) => {
@@ -3206,9 +3551,8 @@ export function ArenaShooter3D() {
         quizPerk ??
         (me?.perkLabel
           ? {
-              id: 'bonus_armor',
+              id: me.damageMult > 1 ? 'damage' : 'shield',
               label: me.perkLabel,
-              description: me.perkLabel,
               bonusHp: me.bonusHp,
               damageMult: me.damageMult,
               speedMult: 1,
@@ -3641,8 +3985,14 @@ export function ArenaShooter3D() {
       }
 
       const spread = player.ads ? spec.adsSpread : spec.spread;
+      const inRange = gameStateRef.current === 'SHOOTING_RANGE';
 
-      // Projectile Launcher Path (RPG)
+      if (inRange) {
+        rangeStatsRef.current.shots += 1;
+        syncRangeStats();
+      }
+
+      // Projectile Launcher Path (RPG / Cryo)
       if (spec.projectileSpeed) {
         _rayDir.copy(baseDir);
         if (spread > 0) {
@@ -3651,7 +4001,7 @@ export function ArenaShooter3D() {
           _rayDir.z += (Math.random() - 0.5) * spread;
           _rayDir.normalize();
         }
-        const aimCoverDist = getCoverHitDistance(camera.position, _rayDir, 85);
+        const aimCoverDist = inRange ? 85 : getCoverHitDistance(camera.position, _rayDir, 85);
         _v3.copy(camera.position).addScaledVector(_rayDir, Math.min(aimCoverDist, 55));
         const rocketDir = _v3.clone().sub(_v2).normalize();
         if (rocketDir.lengthSq() < 0.01) rocketDir.copy(_rayDir);
@@ -3669,6 +4019,59 @@ export function ArenaShooter3D() {
       }
 
       let hitAny = false;
+      if (inRange) {
+        for (let p = 0; p < spec.pellets; p++) {
+          _rayDir.copy(baseDir);
+          if (spread > 0) {
+            _rayDir.x += (Math.random() - 0.5) * spread;
+            _rayDir.y += (Math.random() - 0.5) * spread;
+            _rayDir.z += (Math.random() - 0.5) * spread;
+            _rayDir.normalize();
+          }
+          raycaster.set(camera.position, _rayDir);
+          raycaster.far = 110;
+          const rangeHits = raycaster.intersectObjects([rangeCourse.group], true);
+          raycaster.far = Infinity;
+          const validHit = rangeHits.find((h) => {
+            const tid = h.object.userData?.rangeTargetId as string | undefined;
+            if (!tid) return true;
+            const tgt = rangeCourse.targets.find((t) => t.id === tid);
+            return !tgt || tgt.downTimer <= 0;
+          });
+          if (validHit) {
+            const tid = validHit.object.userData?.rangeTargetId as string | undefined;
+            const tgt = tid ? rangeCourse.targets.find((t) => t.id === tid) : undefined;
+            if (tgt) {
+              const isHead = Boolean(validHit.object.userData?.isCritZone);
+              const dmg =
+                spec.damage *
+                (isHead ? spec.headshotMult : 1) *
+                (match.activePerk?.damageMult ?? 1);
+              damageRangeTarget(tgt, dmg, isHead, validHit.point);
+              spawnTracer(_v2, validHit.point, spec.color, spec.id === 'sniper' || spec.id === 'plasma_railgun' ? 0.045 : 0.022);
+              spawnSparks(validHit.point, isHead ? 0xfbbf24 : spec.color, isHead ? 9 : 4);
+              hitAny = true;
+            } else {
+              spawnTracer(_v2, validHit.point, spec.color, spec.id === 'sniper' || spec.id === 'plasma_railgun' ? 0.04 : 0.02);
+              spawnSparks(validHit.point, spec.color, 4);
+              spawnDebris(validHit.point, mats.concreteMat, 3);
+              spawnSmokePuff(validHit.point, 0xcbd5e1, 0.2, 0.95, 0.4, 0.25, 1.4);
+              if (validHit.face) {
+                _v1.copy(validHit.face.normal).transformDirection(validHit.object.matrixWorld);
+                spawnImpactMark(validHit.point, _v1);
+              }
+            }
+          } else {
+            _v3.copy(camera.position).addScaledVector(_rayDir, 80);
+            spawnTracer(_v2, _v3, spec.color, spec.id === 'sniper' || spec.id === 'plasma_railgun' ? 0.04 : 0.02);
+          }
+        }
+        if (hitAny) match.shotsHit += 1;
+        const remaining = isPrimary ? match.primaryAmmo : match.secondaryAmmo;
+        if (remaining === 0) triggerReload();
+        return;
+      }
+
       const aliveEnemyRoots: THREE.Object3D[] = [
         ...bots
           .filter(
@@ -3871,7 +4274,7 @@ export function ArenaShooter3D() {
 
     const useActiveSlot = (clientX?: number, clientY?: number) => {
       if (
-        gameStateRef.current !== 'PLAYING' ||
+        (gameStateRef.current !== 'PLAYING' && gameStateRef.current !== 'SHOOTING_RANGE') ||
         !player.alive ||
         match.reloading ||
         match.fireCooldown > 0
@@ -3881,6 +4284,7 @@ export function ArenaShooter3D() {
 
       const cfg = loadoutRef.current;
       const builds = weaponBuildsRef.current;
+      const inRange = gameStateRef.current === 'SHOOTING_RANGE';
 
       if (match.activeSlot === 0) {
         const spec = resolveGunSpec(PRIMARY_WEAPONS[cfg.primary], builds[cfg.primary]);
@@ -3897,7 +4301,7 @@ export function ArenaShooter3D() {
         match.fireCooldown = spec.fireInterval;
         fireGunSpec(spec, clientX, clientY);
       } else if (match.activeSlot === 2) {
-        // Melee Slash + Forward Lunge Dash + Luminous Crescent Arc (cleaves enemies in range)!
+        // Melee Slash + Forward Lunge Dash + Luminous Crescent Arc (cleaves enemies or range targets)!
         const melee = resolveMeleeSpec(MELEE_WEAPONS[cfg.melee], builds[cfg.melee]);
         match.fireCooldown = melee.cooldown;
         match.meleeSwingTimer = 0.22;
@@ -3908,7 +4312,7 @@ export function ArenaShooter3D() {
         spawnMeleeSlashArc(camera.position, _v3, melee.color);
         player.vel.x += _forward.x * melee.dashImpulse;
         player.vel.z += _forward.z * melee.dashImpulse;
-        if (mpRoomRef.current) {
+        if (!inRange && mpRoomRef.current) {
           mpClientRef.current?.sendMeleeFx(
             [camera.position.x, camera.position.y, camera.position.z],
             [_v3.x, _v3.y, _v3.z],
@@ -3916,40 +4320,61 @@ export function ArenaShooter3D() {
           );
         }
 
-        for (const bot of bots) {
-          if (!bot.active || bot.team !== 'enemy' || !bot.alive || !bot.rig.root.visible) continue;
-          const dist = player.pos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.4, bot.pos.z));
-          if (dist <= melee.range) {
-            _v2.subVectors(_v1, player.pos).normalize();
-            if (_v2.dot(_v3) > 0.42) {
-              damageBot(
-                bot,
-                melee.damage * (match.activePerk?.damageMult ?? 1),
-                false,
-                _v1,
-                'YOU',
-                'ally',
-                true,
-                cfg.melee
-              );
-              spawnSparks(_v1, melee.color, 10);
+        if (inRange) {
+          for (const tgt of rangeCourse.targets) {
+            if (tgt.downTimer > 0) continue;
+            const dist = player.pos.distanceTo(
+              _v1.set(tgt.root.position.x, tgt.root.position.y + 1.4, tgt.root.position.z)
+            );
+            if (dist <= melee.range) {
+              _v2.subVectors(_v1, player.pos).normalize();
+              if (_v2.dot(_v3) > 0.42) {
+                damageRangeTarget(
+                  tgt,
+                  melee.damage * (match.activePerk?.damageMult ?? 1),
+                  false,
+                  _v1
+                );
+                spawnSparks(_v1, melee.color, 10);
+              }
             }
           }
-        }
-        for (const rp of remotePlayers.values()) {
-          if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown || !rp.rig.root.visible) continue;
-          const dist = player.pos.distanceTo(_v1.set(rp.pos.x, rp.pos.y + 1.4, rp.pos.z));
-          if (dist <= melee.range) {
-            _v2.subVectors(_v1, player.pos).normalize();
-            if (_v2.dot(_v3) > 0.42) {
-              damageRemotePlayer(
-                rp,
-                melee.damage * (match.activePerk?.damageMult ?? 1),
-                false,
-                _v1,
-                cfg.melee
-              );
-              spawnSparks(_v1, melee.color, 10);
+        } else {
+          for (const bot of bots) {
+            if (!bot.active || bot.team !== 'enemy' || !bot.alive || !bot.rig.root.visible) continue;
+            const dist = player.pos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.4, bot.pos.z));
+            if (dist <= melee.range) {
+              _v2.subVectors(_v1, player.pos).normalize();
+              if (_v2.dot(_v3) > 0.42) {
+                damageBot(
+                  bot,
+                  melee.damage * (match.activePerk?.damageMult ?? 1),
+                  false,
+                  _v1,
+                  'YOU',
+                  'ally',
+                  true,
+                  cfg.melee
+                );
+                spawnSparks(_v1, melee.color, 10);
+              }
+            }
+          }
+          for (const rp of remotePlayers.values()) {
+            if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown || !rp.rig.root.visible) continue;
+            const dist = player.pos.distanceTo(_v1.set(rp.pos.x, rp.pos.y + 1.4, rp.pos.z));
+            if (dist <= melee.range) {
+              _v2.subVectors(_v1, player.pos).normalize();
+              if (_v2.dot(_v3) > 0.42) {
+                damageRemotePlayer(
+                  rp,
+                  melee.damage * (match.activePerk?.damageMult ?? 1),
+                  false,
+                  _v1,
+                  cfg.melee
+                );
+                spawnSparks(_v1, melee.color, 10);
+              }
             }
           }
         }
@@ -4212,6 +4637,7 @@ export function ArenaShooter3D() {
 
     apiRef.current = {
       prepareMatch: (cfg: LoadoutConfig) => {
+        setArenaWorldVisible(true);
         match.tutorial = {
           active: false,
           step: 0,
@@ -4231,7 +4657,108 @@ export function ArenaShooter3D() {
         setupRound(1, null);
         pushHud();
       },
+      enterShootingRange: () => {
+        const cfg = loadoutRef.current;
+        setArenaWorldVisible(false);
+        clearDynamicObjects();
+        clearRemotePlayers();
+        for (const bot of bots) {
+          bot.active = false;
+          bot.alive = false;
+          bot.rig.root.visible = false;
+        }
+        rebuildViewmodel(cfg);
+        match.activePerk = null;
+        match.playerMaxHp = MAX_HP;
+        match.orbActive = false;
+        match.factToast = null;
+        match.factToastTimer = 0;
+        match.killFeed = [];
+        match.roundBanner = null;
+        match.tutorial = {
+          active: false,
+          step: 0,
+          completed: false,
+          moveDist: 0,
+          hits: 0,
+        };
+        player.pos.set(0, 1.75, 22.0);
+        player.vel.set(0, 0, 0);
+        player.yaw = 0;
+        player.pitch = 0;
+        player.grounded = true;
+        player.alive = true;
+        player.hp = MAX_HP;
+        player.sliding = false;
+        player.slideTimer = 0;
+        player.slideCooldown = 0;
+        player.ads = false;
+        match.primaryAmmo = resolveGunSpec(
+          PRIMARY_WEAPONS[cfg.primary],
+          weaponBuildsRef.current[cfg.primary]
+        ).magSize;
+        match.secondaryAmmo = resolveGunSpec(
+          SECONDARY_WEAPONS[cfg.secondary],
+          weaponBuildsRef.current[cfg.secondary]
+        ).magSize;
+        match.utilityCharges = resolveUtilitySpec(
+          UTILITY_ITEMS[cfg.utility],
+          weaponBuildsRef.current[cfg.utility]
+        ).charges;
+        match.reloading = false;
+        match.burstQueue = 0;
+        match.fireCooldown = 0.15;
+        match.camRecoilPitch = 0;
+        match.camRecoilYaw = 0;
+        match.camTilt = 0;
+        match.landDip = 0;
+        match.muzzleFlashTimer = 0;
+        match.boltKick = 0;
+        match.damageFlash = 0;
+        match.aberrationPulse = 0;
+        match.hitMarker = 'none';
+        for (const t of rangeCourse.targets) {
+          t.hp = t.maxHp;
+          t.downTimer = 0;
+          t.hitFlashTimer = 0;
+          t.hingeGroup.rotation.x = 0;
+          t.root.position.set(t.baseX, t.baseY, t.baseZ);
+        }
+        selectSlot(0);
+        pushHud();
+      },
+      exitShootingRange: () => {
+        setArenaWorldVisible(true);
+        clearDynamicObjects();
+        player.ads = false;
+        player.sliding = false;
+        match.mouseDown = false;
+        match.rightDown = false;
+        match.reloading = false;
+        match.burstQueue = 0;
+        pushHud();
+      },
+      resetShootingRangeTargets: () => {
+        for (const t of rangeCourse.targets) {
+          t.hp = t.maxHp;
+          t.downTimer = 0;
+          t.hitFlashTimer = 0;
+          t.hingeGroup.rotation.x = 0;
+        }
+        rangeStatsRef.current = {
+          shots: 0,
+          hits: 0,
+          crits: 0,
+          damage: 0,
+          streak: 0,
+          bestStreak: 0,
+          lastTargetLabel: null,
+        };
+        syncRangeStats();
+        shooterAudio.playHeal();
+      },
       startTutorial: () => {
+        setArenaWorldVisible(true);
         const cfg = loadoutRef.current;
         rebuildMap(mapRef.current);
         rebuildViewmodel(cfg);
@@ -4323,10 +4850,12 @@ export function ArenaShooter3D() {
         }
       },
       beginRound: (roundNum: number, perk: RoundOverchargePerk | null) => {
+        setArenaWorldVisible(true);
         setupRound(roundNum, perk);
         pushHud();
       },
       beginMpRound: (room: MpRoomSnapshot) => {
+        setArenaWorldVisible(true);
         match.tutorial = {
           active: false,
           step: 0,
@@ -4573,7 +5102,12 @@ export function ArenaShooter3D() {
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (gameStateRef.current !== 'PLAYING' || !player.alive) return;
+      if (
+        (gameStateRef.current !== 'PLAYING' && gameStateRef.current !== 'SHOOTING_RANGE') ||
+        !player.alive
+      ) {
+        return;
+      }
       if (match.pointerLocked || match.rightDown) {
         const sens = player.ads ? 0.0012 : 0.0022;
         player.yaw -= e.movementX * sens;
@@ -4585,7 +5119,12 @@ export function ArenaShooter3D() {
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (gameStateRef.current !== 'PLAYING' || !player.alive) return;
+      if (
+        (gameStateRef.current !== 'PLAYING' && gameStateRef.current !== 'SHOOTING_RANGE') ||
+        !player.alive
+      ) {
+        return;
+      }
       if (e.button === 2) {
         match.rightDown = true;
         syncAdsState();
@@ -4613,12 +5152,19 @@ export function ArenaShooter3D() {
     };
 
     const onContextMenu = (e: MouseEvent) => {
-      if (gameStateRef.current === 'PLAYING') e.preventDefault();
+      if (gameStateRef.current === 'PLAYING' || gameStateRef.current === 'SHOOTING_RANGE') {
+        e.preventDefault();
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       keys[e.code] = true;
-      if (gameStateRef.current !== 'PLAYING' || !player.alive) return;
+      if (
+        (gameStateRef.current !== 'PLAYING' && gameStateRef.current !== 'SHOOTING_RANGE') ||
+        !player.alive
+      ) {
+        return;
+      }
 
       if (e.code === 'Digit1') selectSlot(0);
       else if (e.code === 'Digit2') selectSlot(1);
@@ -4664,7 +5210,10 @@ export function ArenaShooter3D() {
         player.vel.x = _v1.x * 21.5;
         player.vel.z = _v1.z * 21.5;
         shooterAudio.playSlide();
-        if (isWaterSurfaceAt(mapRef.current, player.pos.x, player.pos.y - player.eyeHeight, player.pos.z)) {
+        if (
+          gameStateRef.current === 'PLAYING' &&
+          isWaterSurfaceAt(mapRef.current, player.pos.x, player.pos.y - player.eyeHeight, player.pos.z)
+        ) {
           const wCtrl = arenaGroup.userData.waterController as HydroWaterController | undefined;
           wCtrl?.addRipple(player.pos.x, player.pos.z, 1.35);
           shooterAudio.playWaterSplash(0.8);
@@ -4816,22 +5365,31 @@ export function ArenaShooter3D() {
         }
       }
       if (Array.isArray(arenaGroup.userData.bouncePadMeshes)) {
-        const padMeshes = arenaGroup.userData.bouncePadMeshes as THREE.Group[];
+        const padEntries = arenaGroup.userData.bouncePadMeshes as Array<{
+          id?: number;
+          mesh?: THREE.Group;
+          baseY?: number;
+          phase?: number;
+        }>;
         const padSpecs = getMapBouncePads(mapRef.current);
-        for (let idx = 0; idx < padMeshes.length; idx++) {
-          const padMesh = padMeshes[idx];
-          const padSpec = padSpecs[idx];
-          const t = Math.max(0, (bouncePadTimers[idx] ?? 0) - dt);
-          bouncePadTimers[idx] = t;
+        for (let idx = 0; idx < padEntries.length; idx++) {
+          const padEntry = padEntries[idx];
+          const padMesh = padEntry?.mesh;
+          if (!padMesh) continue;
+          const padIdx = padEntry.id ?? idx;
+          const padSpec = padSpecs[padIdx] ?? padSpecs[idx];
+          const t = Math.max(0, (bouncePadTimers[padIdx] ?? 0) - dt);
+          bouncePadTimers[padIdx] = t;
           const press = t > 0 ? Math.sin((t / 0.28) * Math.PI) : 0;
-          const idleY = Math.sin(elapsed * 3.5 + idx) * 0.03;
+          const idleY = Math.sin(elapsed * 3.5 + (padEntry.phase ?? idx)) * 0.03;
           padMesh.scale.set(
             1 + press * 0.14,
             Math.max(0.45, 1 - press * 0.28 + idleY),
             1 + press * 0.14
           );
-          if (padSpec) {
-            padMesh.position.y = padSpec.y - press * 0.08;
+          const baseY = padSpec?.y ?? padEntry.baseY;
+          if (typeof baseY === 'number') {
+            padMesh.position.y = baseY - press * 0.08;
           }
         }
       }
@@ -4855,7 +5413,7 @@ export function ArenaShooter3D() {
           match.aberrationPulse + match.damageFlash * 0.0055;
       }
 
-      if (gameStateRef.current !== 'PLAYING') {
+      if (gameStateRef.current !== 'PLAYING' && gameStateRef.current !== 'SHOOTING_RANGE') {
         keys['KeyE'] = false;
         match.rightDown = false;
         match.mouseDown = false;
@@ -4957,7 +5515,8 @@ export function ArenaShooter3D() {
             onRequestNextRoundQuizRef.current(match.roundNumber + 1);
           }
         }
-      } else if (gameStateRef.current === 'PLAYING') {
+      } else if (gameStateRef.current === 'PLAYING' || gameStateRef.current === 'SHOOTING_RANGE') {
+        const inRange = gameStateRef.current === 'SHOOTING_RANGE';
         const activePrimarySpec = resolveGunSpec(
           PRIMARY_WEAPONS[loadoutRef.current.primary],
           weaponBuildsRef.current[loadoutRef.current.primary]
@@ -4973,46 +5532,78 @@ export function ArenaShooter3D() {
             (match.activeSlot === 1 && activeSecondarySpec.optic === 'scope'));
         viewmodel.root.visible = player.alive && !isScopedSniper;
 
-        // Round timer countdown (authoritative on server in multiplayer; paused in tutorial)
-        if (!match.tutorial.active && !mpRoomRef.current) {
-          match.roundTimer -= dt;
-          if (match.roundTimer <= 0) {
-            const aliveAllies = bots.filter((b) => b.active && b.team === 'ally' && b.alive);
-            const aliveEnemies = bots.filter((b) => b.active && b.team === 'enemy' && b.alive);
-            const allyCount = (player.alive ? 1 : 0) + aliveAllies.length;
-            const enemyCount = aliveEnemies.length;
-            const allyHpSum =
-              (player.alive ? player.hp : 0) + aliveAllies.reduce((acc, b) => acc + b.hp, 0);
-            const enemyHpSum = aliveEnemies.reduce((acc, b) => acc + b.hp, 0);
-            const playerSideWins =
-              allyCount !== enemyCount ? allyCount > enemyCount : allyHpSum >= enemyHpSum;
-            finishRound(playerSideWins, 'Time Expired');
+        if (inRange) {
+          for (const tgt of rangeCourse.targets) {
+            if (tgt.rangeX > 0) {
+              tgt.root.position.x =
+                tgt.baseX + Math.sin(elapsed * (tgt.speed / Math.max(1, tgt.rangeX)) + tgt.phase) * tgt.rangeX;
+            }
+            if (tgt.downTimer > 0) {
+              tgt.downTimer -= dt;
+              tgt.hingeGroup.rotation.x = THREE.MathUtils.damp(
+                tgt.hingeGroup.rotation.x,
+                -Math.PI / 2 + 0.08,
+                16,
+                dt
+              );
+              if (tgt.downTimer <= 0) {
+                tgt.downTimer = 0;
+                tgt.hp = tgt.maxHp;
+              }
+            } else {
+              tgt.hingeGroup.rotation.x = THREE.MathUtils.damp(
+                tgt.hingeGroup.rotation.x,
+                0,
+                14,
+                dt
+              );
+            }
+            if (tgt.hitFlashTimer > 0) {
+              tgt.hitFlashTimer = Math.max(0, tgt.hitFlashTimer - dt);
+            }
           }
-          if (match.roundBanner && player.alive && match.roundTimer < 88.2) {
+        } else {
+          // Round timer countdown (authoritative on server in multiplayer; paused in tutorial)
+          if (!match.tutorial.active && !mpRoomRef.current) {
+            match.roundTimer -= dt;
+            if (match.roundTimer <= 0) {
+              const aliveAllies = bots.filter((b) => b.active && b.team === 'ally' && b.alive);
+              const aliveEnemies = bots.filter((b) => b.active && b.team === 'enemy' && b.alive);
+              const allyCount = (player.alive ? 1 : 0) + aliveAllies.length;
+              const enemyCount = aliveEnemies.length;
+              const allyHpSum =
+                (player.alive ? player.hp : 0) + aliveAllies.reduce((acc, b) => acc + b.hp, 0);
+              const enemyHpSum = aliveEnemies.reduce((acc, b) => acc + b.hp, 0);
+              const playerSideWins =
+                allyCount !== enemyCount ? allyCount > enemyCount : allyHpSum >= enemyHpSum;
+              finishRound(playerSideWins, 'Time Expired');
+            }
+            if (match.roundBanner && player.alive && match.roundTimer < 88.2) {
+              match.roundBanner = null;
+            }
+          } else if (
+            mpRoomRef.current &&
+            match.roundBanner &&
+            player.alive &&
+            mpRoomRef.current.roundTimer < 88.2
+          ) {
             match.roundBanner = null;
           }
-        } else if (
-          mpRoomRef.current &&
-          match.roundBanner &&
-          player.alive &&
-          mpRoomRef.current.roundTimer < 88.2
-        ) {
-          match.roundBanner = null;
-        }
 
-        // Animate knocked-down bots & remote players collapsing to terrain during active round
-        for (const bot of bots) {
-          if (bot.active && bot.knockedDown && bot.knockdownProgress < 1) {
-            bot.knockdownProgress = Math.min(1, bot.knockdownProgress + dt * 3.8);
-            bot.rig.bodyGroup.rotation.x = -bot.knockdownProgress * (Math.PI / 2 - 0.12);
-            bot.rig.bodyGroup.position.y = -bot.knockdownProgress * 0.35;
+          // Animate knocked-down bots & remote players collapsing to terrain during active round
+          for (const bot of bots) {
+            if (bot.active && bot.knockedDown && bot.knockdownProgress < 1) {
+              bot.knockdownProgress = Math.min(1, bot.knockdownProgress + dt * 3.8);
+              bot.rig.bodyGroup.rotation.x = -bot.knockdownProgress * (Math.PI / 2 - 0.12);
+              bot.rig.bodyGroup.position.y = -bot.knockdownProgress * 0.35;
+            }
           }
-        }
-        for (const rp of remotePlayers.values()) {
-          if (rp.knockedDown && rp.knockdownProgress < 1) {
-            rp.knockdownProgress = Math.min(1, rp.knockdownProgress + dt * 3.8);
-            rp.rig.bodyGroup.rotation.x = -rp.knockdownProgress * (Math.PI / 2 - 0.12);
-            rp.rig.bodyGroup.position.y = -rp.knockdownProgress * 0.35;
+          for (const rp of remotePlayers.values()) {
+            if (rp.knockedDown && rp.knockdownProgress < 1) {
+              rp.knockdownProgress = Math.min(1, rp.knockdownProgress + dt * 3.8);
+              rp.rig.bodyGroup.rotation.x = -rp.knockdownProgress * (Math.PI / 2 - 0.12);
+              rp.rig.bodyGroup.position.y = -rp.knockdownProgress * 0.35;
+            }
           }
         }
 
@@ -5151,15 +5742,26 @@ export function ArenaShooter3D() {
           player.pos.z += player.vel.z * dt;
           player.pos.y += player.vel.y * dt;
 
-          resolveArenaCollision(player.pos, 0.55, player.pos.y - player.eyeHeight, headHeight);
+          if (inRange) {
+            resolveShootingRangeCollision(
+              player.pos,
+              0.55,
+              player.pos.y - player.eyeHeight,
+              headHeight
+            );
+          } else {
+            resolveArenaCollision(player.pos, 0.55, player.pos.y - player.eyeHeight, headHeight);
+          }
 
           const playerFootY = player.pos.y - player.eyeHeight;
           const floorY =
-            getMapFloorHeightAt(mapRef.current, player.pos.x, player.pos.z, playerFootY) +
+            (inRange
+              ? getRangeFloorHeightAt(player.pos.x, player.pos.z, playerFootY)
+              : getMapFloorHeightAt(mapRef.current, player.pos.x, player.pos.z, playerFootY)) +
             player.eyeHeight;
 
           // Splash bounce pads & trampolines
-          const bouncePads = getMapBouncePads(mapRef.current);
+          const bouncePads = inRange ? [] : getMapBouncePads(mapRef.current);
           let bouncedThisFrame = false;
           for (const pad of bouncePads) {
             if (
@@ -5184,7 +5786,10 @@ export function ArenaShooter3D() {
             player.pos.y = floorY;
             if (!wasGrounded && impactVelY < -5.5) {
               match.landDip = Math.min(0.24, Math.abs(impactVelY) * 0.015);
-              if (isWaterSurfaceAt(mapRef.current, player.pos.x, playerFootY, player.pos.z)) {
+              if (
+                !inRange &&
+                isWaterSurfaceAt(mapRef.current, player.pos.x, playerFootY, player.pos.z)
+              ) {
                 const intensity = Math.min(1.4, Math.abs(impactVelY) / 14);
                 const rippleStrength = Math.min(2.0, intensity * 1.45);
                 shooterAudio.playWaterSplash(intensity);
@@ -5204,12 +5809,14 @@ export function ArenaShooter3D() {
             player.grounded = false;
           }
 
-          const ceilY = getMapCeilingHeightAt(
-            mapRef.current,
-            player.pos.x,
-            player.pos.z,
-            player.pos.y - player.eyeHeight
-          );
+          const ceilY = inRange
+            ? Infinity
+            : getMapCeilingHeightAt(
+                mapRef.current,
+                player.pos.x,
+                player.pos.z,
+                player.pos.y - player.eyeHeight
+              );
           if (ceilY < Infinity && player.pos.y + headOffset > ceilY) {
             player.pos.y = Math.max(floorY, ceilY - headOffset);
             if (player.vel.y > 0) player.vel.y = 0;
@@ -5247,12 +5854,9 @@ export function ArenaShooter3D() {
 
           // First-person viewmodel animation & synced footsteps
           const moveMag = Math.hypot(player.vel.x, player.vel.z);
-          const playerInWater = isWaterSurfaceAt(
-            mapRef.current,
-            player.pos.x,
-            playerFootY,
-            player.pos.z
-          );
+          const playerInWater =
+            !inRange &&
+            isWaterSurfaceAt(mapRef.current, player.pos.x, playerFootY, player.pos.z);
           if (player.sliding && player.grounded && playerInWater) {
             slideWakeAccum += dt;
             if (slideWakeAccum >= 0.09) {
@@ -5339,27 +5943,41 @@ export function ArenaShooter3D() {
             camera.getWorldDirection(_rayDir);
             raycaster.set(camera.position, _rayDir);
             raycaster.far = 90;
-            const laserTargets: THREE.Object3D[] = [
-              ...bots
-                .filter(
-                  (b) =>
-                    b.active && b.team === 'enemy' && b.alive && !b.knockedDown && b.rig.root.visible
-                )
-                .map((b) => b.rig.root),
-              ...Array.from(remotePlayers.values())
-                .filter(
-                  (rp) =>
-                    rp.team === 'enemy' && rp.alive && !rp.knockedDown && rp.rig.root.visible
-                )
-                .map((rp) => rp.rig.root),
-              arenaGroup,
-              terrainMesh,
-            ];
+            const laserTargets: THREE.Object3D[] = inRange
+              ? [rangeCourse.group]
+              : [
+                  ...bots
+                    .filter(
+                      (b) =>
+                        b.active &&
+                        b.team === 'enemy' &&
+                        b.alive &&
+                        !b.knockedDown &&
+                        b.rig.root.visible
+                    )
+                    .map((b) => b.rig.root),
+                  ...Array.from(remotePlayers.values())
+                    .filter(
+                      (rp) =>
+                        rp.team === 'enemy' && rp.alive && !rp.knockedDown && rp.rig.root.visible
+                    )
+                    .map((rp) => rp.rig.root),
+                  arenaGroup,
+                  terrainMesh,
+                ];
             const lHits = raycaster.intersectObjects(laserTargets, true);
             raycaster.far = Infinity;
-            const lh = lHits.find(
-              (h) => !h.object.userData?.isWater && !h.object.userData?.isDomeGlass
-            );
+            const lh = lHits.find((h) => {
+              if (h.object.userData?.isWater || h.object.userData?.isDomeGlass) return false;
+              if (inRange) {
+                const tid = h.object.userData?.rangeTargetId as string | undefined;
+                if (tid) {
+                  const tgt = rangeCourse.targets.find((t) => t.id === tid);
+                  if (tgt && tgt.downTimer > 0) return false;
+                }
+              }
+              return true;
+            });
             if (lh) {
               adsLaserMat.color.setHex(
                 match.activeSlot === 0 ? activePrimarySpec.color : activeSecondarySpec.color
@@ -5414,7 +6032,7 @@ export function ArenaShooter3D() {
         }
 
         // --- MULTIPLAYER NETWORK STATE STREAM & REMOTE PLAYER INTERPOLATION ---
-        if (mpRoomRef.current && mpRoomRef.current.phase === 'PLAYING') {
+        if (!inRange && mpRoomRef.current && mpRoomRef.current.phase === 'PLAYING') {
           mpStateAccum += dt;
           if (mpStateAccum >= 0.05) {
             mpStateAccum = 0;
@@ -6086,12 +6704,14 @@ export function ArenaShooter3D() {
           item.mesh.rotation.z += 4 * dt;
 
           const fl =
-            getMapFloorHeightAt(
-              mapRef.current,
-              item.mesh.position.x,
-              item.mesh.position.z,
-              item.mesh.position.y - 0.18
-            ) + 0.18;
+            (inRange
+              ? getRangeFloorHeightAt(item.mesh.position.x, item.mesh.position.z, item.mesh.position.y - 0.18)
+              : getMapFloorHeightAt(
+                  mapRef.current,
+                  item.mesh.position.x,
+                  item.mesh.position.z,
+                  item.mesh.position.y - 0.18
+                )) + 0.18;
           if (item.mesh.position.y <= fl) {
             item.mesh.position.y = fl;
             item.vel.y *= -0.52;
@@ -6099,19 +6719,21 @@ export function ArenaShooter3D() {
             item.vel.z *= 0.75;
           }
 
-          for (const pad of getMapBouncePads(mapRef.current)) {
-            if (
-              Math.hypot(item.mesh.position.x - pad.x, item.mesh.position.z - pad.z) <= pad.radius &&
-              item.mesh.position.y <= pad.y + 0.55 &&
-              item.vel.y <= 3.0
-            ) {
-              item.mesh.position.y = pad.y + 0.45;
-              item.vel.y = pad.impulseY * 0.85;
-              triggerBouncePadVisual(pad.id, pad.x, pad.z);
-              if (mpRoomRef.current) {
-                mpClientRef.current?.sendBouncePad(pad.id, pad.x, pad.z);
+          if (!inRange) {
+            for (const pad of getMapBouncePads(mapRef.current)) {
+              if (
+                Math.hypot(item.mesh.position.x - pad.x, item.mesh.position.z - pad.z) <= pad.radius &&
+                item.mesh.position.y <= pad.y + 0.55 &&
+                item.vel.y <= 3.0
+              ) {
+                item.mesh.position.y = pad.y + 0.45;
+                item.vel.y = pad.impulseY * 0.85;
+                triggerBouncePadVisual(pad.id, pad.x, pad.z);
+                if (mpRoomRef.current) {
+                  mpClientRef.current?.sendBouncePad(pad.id, pad.x, pad.z);
+                }
+                break;
               }
-              break;
             }
           }
 
@@ -6126,7 +6748,7 @@ export function ArenaShooter3D() {
               spawnSparks(expPos, 0xf97316, 26);
               spawnDebris(expPos, mats.armorDark, 10);
               spawnShockwave(expPos, 0xf97316, 9.5);
-              if (isWaterSurfaceAt(mapRef.current, expPos.x, expPos.y - 0.9, expPos.z)) {
+              if (!inRange && isWaterSurfaceAt(mapRef.current, expPos.x, expPos.y - 0.9, expPos.z)) {
                 activeWaterCtrl?.addRipple(expPos.x, expPos.z, 2.5);
                 shooterAudio.playWaterSplash(1.3);
                 spawnSparks(_v1.set(expPos.x, 0.12, expPos.z), 0xe0f2fe, 16);
@@ -6135,7 +6757,7 @@ export function ArenaShooter3D() {
                   mpClientRef.current?.sendWaterRipple(expPos.x, expPos.z, 2.5);
                 }
               }
-              if (mpRoomRef.current) {
+              if (!inRange && mpRoomRef.current) {
                 mpClientRef.current?.sendFireFx({
                   weaponId: 'grenade',
                   from: [expPos.x, expPos.y, expPos.z],
@@ -6167,20 +6789,33 @@ export function ArenaShooter3D() {
                   2.2
                 );
               }
-              for (const bot of bots) {
-                if (!bot.active || bot.team !== 'enemy' || !bot.alive) continue;
-                const d = expPos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.2, bot.pos.z));
-                if (d < 7.5) {
-                  const dmg = Math.round(78 * item.powerMult * (1 - d / 8.5));
-                  damageBot(bot, dmg, false, _v1, 'YOU', 'ally', true, 'grenade');
+              if (inRange) {
+                for (const tgt of rangeCourse.targets) {
+                  if (tgt.downTimer > 0) continue;
+                  const d = expPos.distanceTo(
+                    _v1.set(tgt.root.position.x, tgt.root.position.y + 1.2, tgt.root.position.z)
+                  );
+                  if (d < 7.5) {
+                    const dmg = Math.round(78 * item.powerMult * (1 - d / 8.5));
+                    damageRangeTarget(tgt, dmg, false, _v1);
+                  }
                 }
-              }
-              for (const rp of remotePlayers.values()) {
-                if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
-                const d = expPos.distanceTo(_v1.set(rp.pos.x, rp.pos.y + 1.2, rp.pos.z));
-                if (d < 7.5) {
-                  const dmg = Math.round(78 * item.powerMult * (1 - d / 8.5));
-                  damageRemotePlayer(rp, dmg, false, _v1, 'grenade');
+              } else {
+                for (const bot of bots) {
+                  if (!bot.active || bot.team !== 'enemy' || !bot.alive) continue;
+                  const d = expPos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.2, bot.pos.z));
+                  if (d < 7.5) {
+                    const dmg = Math.round(78 * item.powerMult * (1 - d / 8.5));
+                    damageBot(bot, dmg, false, _v1, 'YOU', 'ally', true, 'grenade');
+                  }
+                }
+                for (const rp of remotePlayers.values()) {
+                  if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
+                  const d = expPos.distanceTo(_v1.set(rp.pos.x, rp.pos.y + 1.2, rp.pos.z));
+                  if (d < 7.5) {
+                    const dmg = Math.round(78 * item.powerMult * (1 - d / 8.5));
+                    damageRemotePlayer(rp, dmg, false, _v1, 'grenade');
+                  }
                 }
               }
             } else {
@@ -6190,11 +6825,13 @@ export function ArenaShooter3D() {
               explosionLight.color.setHex(0xfef08a);
               explosionLight.position.copy(expPos).add(new THREE.Vector3(0, 0.8, 0));
               explosionLight.intensity = 26;
-              for (const bot of bots) {
-                if (!bot.active || bot.team !== 'enemy' || !bot.alive) continue;
-                const d = expPos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.2, bot.pos.z));
-                if (d < 11) {
-                  bot.stunTimer = 2.4 * item.powerMult;
+              if (!inRange) {
+                for (const bot of bots) {
+                  if (!bot.active || bot.team !== 'enemy' || !bot.alive) continue;
+                  const d = expPos.distanceTo(_v1.set(bot.pos.x, bot.pos.y + 1.2, bot.pos.z));
+                  if (d < 11) {
+                    bot.stunTimer = 2.4 * item.powerMult;
+                  }
                 }
               }
             }
@@ -6212,12 +6849,14 @@ export function ArenaShooter3D() {
           sh.mesh.rotation.z += sh.rotVel.z * dt;
 
           const fl =
-            getMapFloorHeightAt(
-              mapRef.current,
-              sh.mesh.position.x,
-              sh.mesh.position.z,
-              sh.mesh.position.y - 0.02
-            ) + 0.02;
+            (inRange
+              ? getRangeFloorHeightAt(sh.mesh.position.x, sh.mesh.position.z, sh.mesh.position.y - 0.02)
+              : getMapFloorHeightAt(
+                  mapRef.current,
+                  sh.mesh.position.x,
+                  sh.mesh.position.z,
+                  sh.mesh.position.y - 0.02
+                )) + 0.02;
           if (sh.mesh.position.y <= fl) {
             sh.mesh.position.y = fl;
             if (!sh.bounced) {
@@ -6247,12 +6886,14 @@ export function ArenaShooter3D() {
           d.mesh.rotation.z += d.rotVel.z * dt;
 
           const fl =
-            getMapFloorHeightAt(
-              mapRef.current,
-              d.mesh.position.x,
-              d.mesh.position.z,
-              d.mesh.position.y - 0.025
-            ) + 0.025;
+            (inRange
+              ? getRangeFloorHeightAt(d.mesh.position.x, d.mesh.position.z, d.mesh.position.y - 0.025)
+              : getMapFloorHeightAt(
+                  mapRef.current,
+                  d.mesh.position.x,
+                  d.mesh.position.z,
+                  d.mesh.position.y - 0.025
+                )) + 0.025;
           if (d.mesh.position.y <= fl) {
             d.mesh.position.y = fl;
             d.vel.y *= -0.35;
@@ -6345,41 +6986,68 @@ export function ArenaShooter3D() {
           let impactPos: THREE.Vector3 | null = null;
           let directBot: BotEntity | null = null;
           let directRemote: RemotePlayerEntity | null = null;
+          let directRangeTarget: ShootingRangeTarget | null = null;
 
-          // Check enemy bot & remote player direct hit
-          for (const bot of bots) {
-            if (!bot.active || bot.team !== 'enemy' || !bot.alive || bot.knockedDown) continue;
-            const botCenter = _v1.set(bot.pos.x, bot.pos.y + 1.25, bot.pos.z);
-            if (nextPos.distanceTo(botCenter) < 1.15) {
-              impactPos = nextPos.clone();
-              directBot = bot;
-              break;
-            }
-          }
-          if (!impactPos) {
-            for (const rp of remotePlayers.values()) {
-              if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
-              const rpCenter = _v1.set(rp.pos.x, rp.pos.y + 1.25, rp.pos.z);
-              if (nextPos.distanceTo(rpCenter) < 1.15) {
+          if (inRange) {
+            for (const tgt of rangeCourse.targets) {
+              if (tgt.downTimer > 0) continue;
+              const tCenter = _v1.set(tgt.root.position.x, tgt.root.position.y + 1.35, tgt.root.position.z);
+              if (nextPos.distanceTo(tCenter) < 1.2) {
                 impactPos = nextPos.clone();
-                directRemote = rp;
+                directRangeTarget = tgt;
                 break;
               }
             }
-          }
-
-          // Check cover slab & floor collision
-          if (!impactPos && stepDist > 0.001) {
-            const coverHitDist = getCoverHitDistance(prevPos, dir, stepDist + 0.15);
-            if (coverHitDist <= stepDist + 0.12) {
-              impactPos = prevPos.clone().addScaledVector(dir, coverHitDist);
+            if (
+              !impactPos &&
+              (Math.abs(nextPos.x) >= rangeCourse.halfX - 0.3 ||
+                Math.abs(nextPos.z) >= rangeCourse.halfZ - 0.3)
+            ) {
+              impactPos = nextPos.clone();
             }
-          }
-          if (!impactPos) {
-            const fl =
-              getMapFloorHeightAt(mapRef.current, nextPos.x, nextPos.z, nextPos.y) + 0.12;
-            if (nextPos.y <= fl) {
-              impactPos = new THREE.Vector3(nextPos.x, fl, nextPos.z);
+            if (!impactPos) {
+              const fl =
+                getRangeFloorHeightAt(nextPos.x, nextPos.z, nextPos.y) + 0.12;
+              if (nextPos.y <= fl) {
+                impactPos = new THREE.Vector3(nextPos.x, fl, nextPos.z);
+              }
+            }
+          } else {
+            // Check enemy bot & remote player direct hit
+            for (const bot of bots) {
+              if (!bot.active || bot.team !== 'enemy' || !bot.alive || bot.knockedDown) continue;
+              const botCenter = _v1.set(bot.pos.x, bot.pos.y + 1.25, bot.pos.z);
+              if (nextPos.distanceTo(botCenter) < 1.15) {
+                impactPos = nextPos.clone();
+                directBot = bot;
+                break;
+              }
+            }
+            if (!impactPos) {
+              for (const rp of remotePlayers.values()) {
+                if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
+                const rpCenter = _v1.set(rp.pos.x, rp.pos.y + 1.25, rp.pos.z);
+                if (nextPos.distanceTo(rpCenter) < 1.15) {
+                  impactPos = nextPos.clone();
+                  directRemote = rp;
+                  break;
+                }
+              }
+            }
+
+            // Check cover slab & floor collision
+            if (!impactPos && stepDist > 0.001) {
+              const coverHitDist = getCoverHitDistance(prevPos, dir, stepDist + 0.15);
+              if (coverHitDist <= stepDist + 0.12) {
+                impactPos = prevPos.clone().addScaledVector(dir, coverHitDist);
+              }
+            }
+            if (!impactPos) {
+              const fl =
+                getMapFloorHeightAt(mapRef.current, nextPos.x, nextPos.z, nextPos.y) + 0.12;
+              if (nextPos.y <= fl) {
+                impactPos = new THREE.Vector3(nextPos.x, fl, nextPos.z);
+              }
             }
           }
           if (!impactPos && rk.life <= 0) {
@@ -6395,7 +7063,7 @@ export function ArenaShooter3D() {
             spawnSparks(impactPos, rk.colorHex, 28);
             spawnDebris(impactPos, mats.armorDark, 12);
             spawnShockwave(impactPos, rk.colorHex, rk.splashRadius * 1.45);
-            if (isWaterSurfaceAt(mapRef.current, impactPos.x, impactPos.y - 0.9, impactPos.z)) {
+            if (!inRange && isWaterSurfaceAt(mapRef.current, impactPos.x, impactPos.y - 0.9, impactPos.z)) {
               activeWaterCtrl?.addRipple(impactPos.x, impactPos.z, 2.5);
               shooterAudio.playWaterSplash(1.4);
               spawnSparks(_v1.set(impactPos.x, 0.12, impactPos.z), 0xe0f2fe, 18);
@@ -6404,7 +7072,7 @@ export function ArenaShooter3D() {
                 mpClientRef.current?.sendWaterRipple(impactPos.x, impactPos.z, 2.5);
               }
             }
-            if (mpRoomRef.current) {
+            if (!inRange && mpRoomRef.current) {
               mpClientRef.current?.sendFireFx({
                 weaponId: 'rpg',
                 from: [impactPos.x, impactPos.y, impactPos.z],
@@ -6438,28 +7106,47 @@ export function ArenaShooter3D() {
             }
 
             let damagedAny = false;
-            for (const bot of bots) {
-              if (!bot.active || bot.team !== 'enemy' || !bot.alive || bot.knockedDown) continue;
-              const center = _v1.set(bot.pos.x, bot.pos.y + 1.25, bot.pos.z);
-              const d = impactPos.distanceTo(center);
-              if (bot === directBot || d <= rk.splashRadius) {
-                const falloff =
-                  bot === directBot ? 1 : Math.max(0.28, 1 - d / (rk.splashRadius + 0.8));
-                const dmg = Math.round(rk.damage * falloff);
-                damageBot(bot, dmg, false, center, 'YOU', 'ally', true, 'rpg');
-                damagedAny = true;
+            if (inRange) {
+              for (const tgt of rangeCourse.targets) {
+                if (tgt.downTimer > 0) continue;
+                const center = _v1.set(
+                  tgt.root.position.x,
+                  tgt.root.position.y + 1.35,
+                  tgt.root.position.z
+                );
+                const d = impactPos.distanceTo(center);
+                if (tgt === directRangeTarget || d <= rk.splashRadius) {
+                  const falloff =
+                    tgt === directRangeTarget ? 1 : Math.max(0.28, 1 - d / (rk.splashRadius + 0.8));
+                  const dmg = Math.round(rk.damage * falloff);
+                  damageRangeTarget(tgt, dmg, false, center);
+                  damagedAny = true;
+                }
               }
-            }
-            for (const rp of remotePlayers.values()) {
-              if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
-              const center = _v1.set(rp.pos.x, rp.pos.y + 1.25, rp.pos.z);
-              const d = impactPos.distanceTo(center);
-              if (rp === directRemote || d <= rk.splashRadius) {
-                const falloff =
-                  rp === directRemote ? 1 : Math.max(0.28, 1 - d / (rk.splashRadius + 0.8));
-                const dmg = Math.round(rk.damage * falloff);
-                damageRemotePlayer(rp, dmg, false, center, 'rpg');
-                damagedAny = true;
+            } else {
+              for (const bot of bots) {
+                if (!bot.active || bot.team !== 'enemy' || !bot.alive || bot.knockedDown) continue;
+                const center = _v1.set(bot.pos.x, bot.pos.y + 1.25, bot.pos.z);
+                const d = impactPos.distanceTo(center);
+                if (bot === directBot || d <= rk.splashRadius) {
+                  const falloff =
+                    bot === directBot ? 1 : Math.max(0.28, 1 - d / (rk.splashRadius + 0.8));
+                  const dmg = Math.round(rk.damage * falloff);
+                  damageBot(bot, dmg, false, center, 'YOU', 'ally', true, 'rpg');
+                  damagedAny = true;
+                }
+              }
+              for (const rp of remotePlayers.values()) {
+                if (rp.team !== 'enemy' || !rp.alive || rp.knockedDown) continue;
+                const center = _v1.set(rp.pos.x, rp.pos.y + 1.25, rp.pos.z);
+                const d = impactPos.distanceTo(center);
+                if (rp === directRemote || d <= rk.splashRadius) {
+                  const falloff =
+                    rp === directRemote ? 1 : Math.max(0.28, 1 - d / (rk.splashRadius + 0.8));
+                  const dmg = Math.round(rk.damage * falloff);
+                  damageRemotePlayer(rp, dmg, false, center, 'rpg');
+                  damagedAny = true;
+                }
               }
             }
             if (damagedAny) match.shotsHit += 1;
@@ -6487,58 +7174,60 @@ export function ArenaShooter3D() {
           if (popups[i].age > 0.75) popups.splice(i, 1);
         }
 
-        // Update 3D Knowledge Orb & Educational Fact Toast
-        const orbBaseY = getOrbBaseY(mapRef.current);
-        knowledgeOrbGroup.position.set(0, orbBaseY + Math.sin(elapsed * 2.8) * 0.2, 0);
-        orbCoreMesh.rotation.y = elapsed * 1.8;
-        orbRingMesh.rotation.x = elapsed * 1.4;
-        orbRingMesh.rotation.z = elapsed * 1.1;
-        orbRing2Mesh.rotation.y = -elapsed * 1.6;
-        orbRing2Mesh.rotation.x = Math.cos(elapsed * 1.2) * 0.8;
+        // Update 3D Knowledge Orb & Educational Fact Toast (Arena Play only)
+        if (!inRange) {
+          const orbBaseY = getOrbBaseY(mapRef.current);
+          knowledgeOrbGroup.position.set(0, orbBaseY + Math.sin(elapsed * 2.8) * 0.2, 0);
+          orbCoreMesh.rotation.y = elapsed * 1.8;
+          orbRingMesh.rotation.x = elapsed * 1.4;
+          orbRingMesh.rotation.z = elapsed * 1.1;
+          orbRing2Mesh.rotation.y = -elapsed * 1.6;
+          orbRing2Mesh.rotation.x = Math.cos(elapsed * 1.2) * 0.8;
 
-        if (match.orbActive && player.alive) {
-          const distToOrb = _v1
-            .set(player.pos.x, player.pos.y - player.eyeHeight * 0.5, player.pos.z)
-            .distanceTo(knowledgeOrbGroup.position);
-          if (distToOrb < 2.5) {
-            match.orbActive = false;
-            match.orbRespawnTimer = 16;
-            knowledgeOrbGroup.visible = false;
-            if (mpRoomRef.current) {
-              mpClientRef.current?.sendOrbPickup();
-            } else {
-              player.hp = Math.min(match.playerMaxHp, player.hp + 20);
-              for (const bot of bots) {
-                if (bot.active && bot.team === 'ally' && bot.alive) {
-                  bot.hp = Math.min(bot.maxHp, bot.hp + 15);
+          if (match.orbActive && player.alive) {
+            const distToOrb = _v1
+              .set(player.pos.x, player.pos.y - player.eyeHeight * 0.5, player.pos.z)
+              .distanceTo(knowledgeOrbGroup.position);
+            if (distToOrb < 2.5) {
+              match.orbActive = false;
+              match.orbRespawnTimer = 16;
+              knowledgeOrbGroup.visible = false;
+              if (mpRoomRef.current) {
+                mpClientRef.current?.sendOrbPickup();
+              } else {
+                player.hp = Math.min(match.playerMaxHp, player.hp + 20);
+                for (const bot of bots) {
+                  if (bot.active && bot.team === 'ally' && bot.alive) {
+                    bot.hp = Math.min(bot.maxHp, bot.hp + 15);
+                  }
                 }
+                const utilSpec = resolveUtilitySpec(
+                  UTILITY_ITEMS[loadoutRef.current.utility],
+                  weaponBuildsRef.current[loadoutRef.current.utility]
+                );
+                const maxCharges = utilSpec.charges + (match.activePerk?.extraUtility ?? 0);
+                if (match.utilityCharges < maxCharges) match.utilityCharges += 1;
+                match.factToast = pickArenaFact(subjectRef.current, classLevelRef.current);
+                match.factToastTimer = 5.0;
+                shooterAudio.playHeal();
+                spawnSparks(knowledgeOrbGroup.position, 0x38bdf8, 18);
+                spawnShockwave(knowledgeOrbGroup.position, 0x38bdf8, 4.2);
               }
-              const utilSpec = resolveUtilitySpec(
-                UTILITY_ITEMS[loadoutRef.current.utility],
-                weaponBuildsRef.current[loadoutRef.current.utility]
-              );
-              const maxCharges = utilSpec.charges + (match.activePerk?.extraUtility ?? 0);
-              if (match.utilityCharges < maxCharges) match.utilityCharges += 1;
-              match.factToast = pickArenaFact(subjectRef.current, classLevelRef.current);
-              match.factToastTimer = 5.0;
-              shooterAudio.playHeal();
-              spawnSparks(knowledgeOrbGroup.position, 0x38bdf8, 18);
-              spawnShockwave(knowledgeOrbGroup.position, 0x38bdf8, 4.2);
+              pushHud();
             }
-            pushHud();
+          } else if (!mpRoomRef.current) {
+            match.orbRespawnTimer -= dt;
+            if (match.orbRespawnTimer <= 0) {
+              match.orbActive = true;
+              knowledgeOrbGroup.visible = true;
+            }
           }
-        } else if (!mpRoomRef.current) {
-          match.orbRespawnTimer -= dt;
-          if (match.orbRespawnTimer <= 0) {
-            match.orbActive = true;
-            knowledgeOrbGroup.visible = true;
-          }
-        }
 
-        if (match.factToastTimer > 0) {
-          match.factToastTimer -= dt;
-          if (match.factToastTimer <= 0) {
-            match.factToast = null;
+          if (match.factToastTimer > 0) {
+            match.factToastTimer -= dt;
+            if (match.factToastTimer <= 0) {
+              match.factToast = null;
+            }
           }
         }
 
@@ -6632,6 +7321,7 @@ export function ArenaShooter3D() {
       clearDynamicObjects();
       clearRemotePlayers();
       disposeGroup(arenaGroup);
+      disposeGroup(rangeCourse.group);
       skyGeo.dispose();
       skyMat.dispose();
       skyTex.dispose();
@@ -7151,8 +7841,154 @@ export function ArenaShooter3D() {
         </>
       )}
 
+      {/* IN-GAME SHOOTING RANGE HUD (AIM PRACTICE) */}
+      {gameState === 'SHOOTING_RANGE' && (
+        <>
+          <div className="fixed top-4 left-1/2 z-30 -translate-x-1/2 w-[min(780px,94vw)] rounded-xl border border-emerald-500/45 bg-slate-950/95 px-4 py-3 shadow-[0_0_24px_rgba(16,185,129,0.16)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold tracking-wider text-emerald-400">
+                  <Target className="h-3.5 w-3.5" />
+                  IN-GAME SHOOTING RANGE · AIM LAB
+                </span>
+                {mpRoom && (
+                  <span className="rounded border border-cyan-500/45 bg-cyan-950/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200">
+                    {mpRoom.name} ({mpRoom.players.length}/{mpRoom.maxMembers}) · {mpRoom.phase}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => apiRef.current?.resetShootingRangeTargets()}
+                  className="inline-flex items-center gap-1 rounded-md border border-cyan-500/45 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset Targets
+                </button>
+                <button
+                  type="button"
+                  onClick={exitShootingRange}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/75 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/80 cursor-pointer"
+                >
+                  <LogOut className="h-3 w-3" />
+                  Lobby &amp; Servers (Tab / B)
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-2 grid grid-cols-3 gap-2 border-t border-slate-800 pt-2 font-mono text-xs sm:grid-cols-6 tabular-nums">
+              <div>
+                <div className="text-[10px] text-slate-400">SHOTS</div>
+                <div className="font-bold text-white">{rangeStats.shots}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">HITS</div>
+                <div className="font-bold text-cyan-400">{rangeStats.hits}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">CRITS</div>
+                <div className="font-bold text-amber-400">{rangeStats.crits}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">ACCURACY</div>
+                <div className="font-bold text-emerald-400">
+                  {rangeStats.shots > 0 ? Math.round((rangeStats.hits / rangeStats.shots) * 100) : 0}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">STREAK / BEST</div>
+                <div className="font-bold text-fuchsia-300">
+                  {rangeStats.streak} / {rangeStats.bestStreak}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">TARGET</div>
+                <div className="truncate font-bold text-slate-200">
+                  {rangeStats.lastTargetLabel ?? 'READY'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Floating Damage Numbers */}
+          {hud.damagePopups.map((p) => (
+            <div
+              key={p.id}
+              className={`pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-1/2 font-mono font-bold tabular-nums ${
+                p.crit ? 'text-lg text-amber-300' : 'text-sm text-cyan-100'
+              }`}
+              style={{
+                left: `${p.x * 100}%`,
+                top: `${p.y * 100}%`,
+                textShadow: '0 2px 6px rgba(0,0,0,0.9)',
+              }}
+            >
+              -{p.amount}
+              {p.crit ? '!' : ''}
+            </div>
+          ))}
+
+          {/* Cyber-Optic Rangefinder Scope Overlay in Shooting Range */}
+          {hud.ads &&
+            ((hud.activeSlot === 0 && resolvedPrimary.optic === 'scope') ||
+              (hud.activeSlot === 1 && resolvedSecondary.optic === 'scope')) && (
+            <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+              <div className="h-[74vh] w-[74vh] rounded-full border-2 border-cyan-400/75 ring-4 ring-slate-950 shadow-[0_0_0_9999px_rgba(2,6,23,0.84)] relative overflow-hidden">
+                <div className="absolute inset-4 rounded-full border border-dashed border-cyan-400/35" />
+                <div className="absolute inset-x-0 top-1/2 h-px bg-cyan-400/65" />
+                <div className="absolute inset-y-0 left-1/2 w-px bg-cyan-400/65" />
+                <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-rose-400 bg-rose-500/80" />
+                <div className="absolute top-6 left-1/2 -translate-x-1/2 font-mono text-[10px] font-bold tracking-widest text-cyan-300/80">
+                  OPTIC-LINK · ZOOM ACTIVE
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Crosshair + Hitmarker */}
+          <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+            <CrosshairReticle
+              config={crosshairConfig}
+              ads={hud.ads}
+              sliding={hud.sliding}
+              reloading={hud.reloading}
+              hitMarker={hud.hitMarker}
+            />
+          </div>
+
+          {/* Bottom-Left Controls Hint */}
+          <div className="pointer-events-none fixed bottom-5 left-5 z-20 rounded-xl border border-emerald-500/40 bg-slate-950/92 px-4 py-3 min-w-[225px] shadow-lg">
+            <div className="font-mono text-xs font-bold text-emerald-300">
+              RANGE COURSE · {rangeStats.damage} TOTAL DMG
+            </div>
+            <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-slate-300">
+              <span>{hud.sliding ? 'THRUSTER SLIDE' : 'WASD · C SLIDE · SPACE'}</span>
+              <span>{hud.pointerLocked ? 'AIM LOCKED' : 'CLICK RANGE'}</span>
+            </div>
+          </div>
+
+          {/* Bottom-Right Active Weapon & Ammo Readout */}
+          <div className="pointer-events-none fixed bottom-5 right-5 z-20 rounded-xl border border-emerald-500/40 bg-slate-950/92 px-4 py-3 text-right min-w-[205px] shadow-lg">
+            <div className="flex items-center justify-end gap-2">
+              {hud.ads && (
+                <span className="font-mono text-[10px] font-bold text-amber-300">OPTIC ZOOM (E)</span>
+              )}
+              <span className="font-display text-xs font-bold tracking-wide text-emerald-400">{activeWeaponName}</span>
+            </div>
+            <div className="mt-0.5 font-mono text-2xl font-bold text-white tabular-nums">
+              {hud.reloading ? 'RELOAD' : activeAmmoText}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">
+              Hold E / Right-Click Aim · R Reload
+            </div>
+          </div>
+        </>
+      )}
+
       {/* COLLAPSIBLE UNIFIED 4-SLOT HOTBAR DOCK */}
-      {gameState === 'PLAYING' && (
+      {(gameState === 'PLAYING' || gameState === 'SHOOTING_RANGE') && (
         <div
           className={`fixed left-1/2 z-30 -translate-x-1/2 transition-transform duration-200 ${
             dockCollapsed ? 'translate-y-[calc(100%-30px)]' : 'translate-y-0'
@@ -7207,23 +8043,25 @@ export function ArenaShooter3D() {
               {soundMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
             </button>
 
-            <button
-              type="button"
-              onClick={pauseDuel}
-              title="Pause Duel (P)"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-cyan-500/40 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            >
-              <Pause className="h-3.5 w-3.5" />
-            </button>
+            {gameState === 'PLAYING' && (
+              <button
+                type="button"
+                onClick={pauseDuel}
+                title="Pause Duel (P)"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-cyan-500/40 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                <Pause className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
-              onClick={exitToLobby}
-              title="Exit to Lobby"
+              onClick={gameState === 'SHOOTING_RANGE' ? exitShootingRange : exitToLobby}
+              title={gameState === 'SHOOTING_RANGE' ? 'Return to Lobby (Tab / B)' : 'Exit to Lobby'}
               className="inline-flex items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-950/65 px-2.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/75 cursor-pointer whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Exit
+              {gameState === 'SHOOTING_RANGE' ? 'Lobby' : 'Exit'}
             </button>
           </div>
         </div>
@@ -7237,14 +8075,38 @@ export function ArenaShooter3D() {
               <div>
                 <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-cyan-400">
                   <GraduationCap className="h-4 w-4" />
-                  CAMBRIDGE NEXUS · CLASS 6–10 · 1v1–5v5 CYBER ARENA · FIRST TO 5
+                  CAMBRIDGE NEXUS · CLASS 6–10 · 1v1–6v6 · 12-MEMBER SERVERS
                 </div>
                 <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-wide text-white">
                   SHELL SHOCKERS
                 </h1>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 text-right font-mono text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-right font-mono text-xs">
+                <button
+                  type="button"
+                  onClick={enterShootingRange}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-950/70 px-3 py-2 font-sans text-xs font-semibold text-emerald-300 hover:bg-emerald-900/80 cursor-pointer whitespace-nowrap shadow-[0_0_14px_rgba(16,185,129,0.2)]"
+                >
+                  <Target className="h-3.5 w-3.5" />
+                  Shooting Range
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubModalOpen(true)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-sans text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    subscription.active
+                      ? 'border-amber-400/70 bg-amber-950/75 text-amber-300 hover:bg-amber-900/80 shadow-[0_0_16px_rgba(251,191,36,0.22)]'
+                      : 'border-fuchsia-500/60 bg-fuchsia-950/70 text-fuchsia-200 hover:bg-fuchsia-900/80'
+                  }`}
+                >
+                  {subscription.active ? (
+                    <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                  ) : (
+                    <Crown className="h-3.5 w-3.5 text-amber-300" />
+                  )}
+                  {subscription.active ? 'Pro Pass Active' : 'Get Pro Pass'}
+                </button>
                 <button
                   type="button"
                   onClick={() => openWorkshopFor(loadout.primary)}
@@ -7264,10 +8126,10 @@ export function ArenaShooter3D() {
                 <button
                   type="button"
                   onClick={() => setQaModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-950/60 px-3 py-2 font-sans text-xs font-semibold text-emerald-300 hover:bg-emerald-900/70 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 font-sans text-xs font-semibold text-slate-200 hover:border-cyan-500/50 cursor-pointer whitespace-nowrap"
                 >
                   <BookOpen className="h-3.5 w-3.5" />
-                  Cambridge Q&A (Class {classLevel})
+                  Cambridge Q&A (C{classLevel})
                 </button>
               </div>
             </div>
@@ -7322,13 +8184,13 @@ export function ArenaShooter3D() {
               );
             })()}
 
-            {/* Real-Time WebSocket Multiplayer Arena Network */}
+            {/* Real-Time WebSocket 12-Member Server Browser */}
             <div className="mt-3 rounded-lg border border-cyan-500/30 bg-slate-900/90 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-cyan-500/15 pb-2.5">
                 <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-cyan-400" />
+                  <Server className="h-4 w-4 text-cyan-400" />
                   <span className="font-mono text-xs font-bold tracking-wider text-white">
-                    MULTIPLAYER ARENA NETWORK
+                    DEDICATED SERVER BROWSER · {MAX_SERVER_MEMBERS} MEMBERS / SERVER
                   </span>
                   <span
                     className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
@@ -7377,107 +8239,133 @@ export function ArenaShooter3D() {
               {!mpRoom ? (
                 <div className="mt-3 space-y-2.5">
                   <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={serverNameInput}
+                      onChange={(e) => setServerNameInput(e.target.value.slice(0, 28))}
+                      placeholder="Custom Server Name (optional)"
+                      maxLength={28}
+                      className="min-w-[180px] flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                    />
                     <button
                       type="button"
                       disabled={mpStatus !== 'connected'}
-                      onClick={() => createMpRoom(false)}
+                      onClick={() => createMpServer(false)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-45 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Create Room
+                      Host 12P Server
                     </button>
                     <button
                       type="button"
                       disabled={mpStatus !== 'connected'}
-                      onClick={quickJoinMpRoom}
+                      onClick={quickJoinMpServer}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-950/60 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/70 disabled:opacity-45 cursor-pointer"
                     >
                       <Play className="h-3.5 w-3.5" />
                       Quick Match
                     </button>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={joinCodeInput}
-                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().slice(0, 6))}
-                        placeholder="ROOM CODE"
-                        maxLength={6}
-                        className="w-28 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs uppercase text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={mpStatus !== 'connected' || !joinCodeInput.trim()}
-                        onClick={() => joinMpRoom(joinCodeInput)}
-                        className="rounded-lg border border-cyan-500/50 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-slate-700 disabled:opacity-45 cursor-pointer"
-                      >
-                        Join
-                      </button>
-                    </div>
                     <button
                       type="button"
-                      onClick={() => mpClientRef.current?.refreshRooms()}
-                      title="Refresh Open Rooms"
-                      className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:border-cyan-500/40 hover:text-white cursor-pointer"
+                      onClick={() => mpClientRef.current?.refreshServers()}
+                      title="Refresh Server List"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:border-cyan-500/40 hover:text-white cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Refresh
                     </button>
                   </div>
 
-                  {mpRooms.length > 0 ? (
-                    <div className="max-h-28 space-y-1.5 overflow-y-auto pr-1">
-                      {mpRooms.map((r) => (
-                        <div
-                          key={r.code}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-950/90 px-3 py-1.5 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center gap-2 font-mono">
-                            <span className="rounded bg-cyan-950 px-1.5 py-0.5 text-[11px] font-bold text-cyan-300">
-                              {r.code}
-                            </span>
-                            <span className="font-sans font-semibold text-white">{r.hostName}</span>
-                            <span className="text-slate-400">
-                              · {ARENA_MAPS[r.mapId].name} · {r.teamSize}v{r.teamSize}
-                            </span>
-                            <span className="text-emerald-400 tabular-nums">
-                              {r.playerCount}/{r.maxHumans}
-                            </span>
-                            <span className="text-[10px] text-slate-400">{r.phase}</span>
-                          </div>
+                  {/* Region Filter Chips */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {['ALL', 'NA-EAST', 'NA-WEST', 'EU-WEST', 'EU-CENTRAL', 'ASIA-SG', 'CUSTOM'].map(
+                      (reg) => {
+                        const activeReg = serverRegionFilter === reg;
+                        return (
                           <button
+                            key={reg}
                             type="button"
-                            onClick={() => joinMpRoom(r.code)}
-                            className="rounded border border-cyan-500/50 bg-cyan-950/70 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-900 cursor-pointer"
+                            onClick={() => setServerRegionFilter(reg)}
+                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold transition-colors cursor-pointer ${
+                              activeReg
+                                ? 'border-cyan-400 bg-cyan-600 text-white'
+                                : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-cyan-500/40 hover:text-slate-200'
+                            }`}
                           >
-                            Join
+                            {reg}
                           </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-md border border-slate-800/80 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-400">
-                      No open rooms active — create a room or press Quick Match to deploy with players &amp; AI squads.
-                    </div>
-                  )}
+                        );
+                      }
+                    )}
+                  </div>
+
+                  {(() => {
+                    const filteredServers =
+                      serverRegionFilter === 'ALL'
+                        ? mpRooms
+                        : mpRooms.filter((r) => r.region === serverRegionFilter);
+                    return filteredServers.length > 0 ? (
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                        {filteredServers.map((r) => {
+                          const isFull = r.playerCount >= r.maxMembers;
+                          return (
+                            <div
+                              key={r.serverId}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-950/90 px-3 py-1.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 font-mono">
+                                <span className="rounded bg-cyan-950 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
+                                  {r.region}
+                                </span>
+                                <span className="font-sans font-semibold text-white">{r.name}</span>
+                                <span className="text-slate-400">
+                                  · {ARENA_MAPS[r.mapId].name} · {r.teamSize}v{r.teamSize}
+                                </span>
+                                <span
+                                  className={`tabular-nums font-bold ${
+                                    isFull ? 'text-rose-400' : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {r.playerCount}/{r.maxMembers}
+                                </span>
+                                <span className="text-[10px] text-slate-400">{r.phase}</span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isFull || mpStatus !== 'connected'}
+                                onClick={() => joinMpServer(r.serverId)}
+                                className="rounded border border-cyan-500/50 bg-cyan-950/70 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-900 disabled:opacity-45 cursor-pointer"
+                              >
+                                {isFull ? 'Full (12/12)' : 'Join Server'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-slate-800/80 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-400">
+                        No servers match {serverRegionFilter} — switch filter or host a new 12-member server.
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="mt-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded border border-cyan-400/50 bg-cyan-950/80 px-2.5 py-1 font-mono text-xs font-bold tracking-widest text-cyan-200">
-                        ROOM {mpRoom.code}
+                      <span className="rounded border border-cyan-400/50 bg-cyan-950/80 px-2.5 py-1 font-mono text-xs font-bold tracking-wider text-cyan-200">
+                        {mpRoom.name} · {mpRoom.region}
+                      </span>
+                      <span className="rounded border border-emerald-500/40 bg-emerald-950/60 px-2 py-1 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                        MEMBERS {mpRoom.players.length} / {mpRoom.maxMembers}
                       </span>
                       <button
                         type="button"
-                        onClick={() => copyInviteLink(mpRoom.code)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+                        onClick={enterShootingRange}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/70 px-2.5 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/80 cursor-pointer"
                       >
-                        {copiedInvite ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copiedInvite ? 'Copied Link' : 'Invite Link'}
+                        <Target className="h-3.5 w-3.5" />
+                        Practice in Range
                       </button>
                       <button
                         type="button"
@@ -7502,11 +8390,11 @@ export function ArenaShooter3D() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => mpClientRef.current?.leaveRoom()}
+                      onClick={() => mpClientRef.current?.leaveServer()}
                       className="inline-flex items-center gap-1 rounded-md border border-rose-500/50 bg-rose-950/60 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-900/75 cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" />
-                      Leave Room
+                      Leave Server
                     </button>
                   </div>
 
@@ -7535,7 +8423,7 @@ export function ArenaShooter3D() {
                               {botCount > 0 ? ` (+${botCount} AI)` : ''}
                             </span>
                           </div>
-                          <div className="space-y-1">
+                          <div className="max-h-28 space-y-1 overflow-y-auto pr-1">
                             {members.map((p) => (
                               <div
                                 key={p.id}
@@ -7685,34 +8573,51 @@ export function ArenaShooter3D() {
                     Tune
                   </button>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {(Object.keys(PRIMARY_WEAPONS) as PrimaryId[]).map((id) => {
                     const b = weaponBuilds[id];
                     const active = loadout.primary === id;
+                    const locked = !isWeaponUnlocked(id, subscription.active);
                     return (
                       <button
                         key={id}
                         type="button"
-                        onClick={() => setLoadout((l) => ({ ...l, primary: id }))}
+                        onClick={() => {
+                          if (locked) {
+                            setSubModalOpen(true);
+                            return;
+                          }
+                          setLoadout((l) => ({ ...l, primary: id }));
+                        }}
                         className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'border-cyan-400 bg-cyan-600 text-white'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
+                          locked
+                            ? 'border-amber-500/35 bg-slate-900/75 text-slate-300 hover:border-amber-400'
+                            : active
+                              ? 'border-cyan-400 bg-cyan-600 text-white'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 text-xs font-semibold">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
-                            style={{ backgroundColor: b.colorHex }}
-                          />
-                          <span className="truncate">{PRIMARY_WEAPONS[id].name}</span>
+                        <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
+                              style={{ backgroundColor: b.colorHex }}
+                            />
+                            <span className="truncate">{PRIMARY_WEAPONS[id].name}</span>
+                          </div>
+                          {locked && (
+                            <span className="inline-flex items-center gap-0.5 shrink-0 rounded bg-amber-950/90 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                              <Lock className="h-2.5 w-2.5" />
+                              PRO
+                            </span>
+                          )}
                         </div>
                         <div
                           className={`mt-0.5 truncate text-[10px] ${
-                            active ? 'text-cyan-100' : 'text-slate-400'
+                            active ? 'text-cyan-100' : locked ? 'text-amber-300/80' : 'text-slate-400'
                           }`}
                         >
-                          {b.templateName}
+                          {locked ? 'Pro Pass Unlock' : b.templateName}
                         </div>
                       </button>
                     );
@@ -7735,34 +8640,46 @@ export function ArenaShooter3D() {
                     Tune
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {(Object.keys(SECONDARY_WEAPONS) as SecondaryId[]).map((id) => {
                     const b = weaponBuilds[id];
                     const active = loadout.secondary === id;
+                    const locked = !isWeaponUnlocked(id, subscription.active);
                     return (
                       <button
                         key={id}
                         type="button"
-                        onClick={() => setLoadout((l) => ({ ...l, secondary: id }))}
+                        onClick={() => {
+                          if (locked) {
+                            setSubModalOpen(true);
+                            return;
+                          }
+                          setLoadout((l) => ({ ...l, secondary: id }));
+                        }}
                         className={`rounded-lg border px-2 py-2 text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'border-cyan-400 bg-cyan-600 text-white'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
+                          locked
+                            ? 'border-amber-500/35 bg-slate-900/75 text-slate-300 hover:border-amber-400'
+                            : active
+                              ? 'border-cyan-400 bg-cyan-600 text-white'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
                         }`}
                       >
-                        <div className="flex items-center gap-1 text-xs font-semibold">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
-                            style={{ backgroundColor: b.colorHex }}
-                          />
-                          <span className="truncate">{SECONDARY_WEAPONS[id].name}</span>
+                        <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
+                              style={{ backgroundColor: b.colorHex }}
+                            />
+                            <span className="truncate">{SECONDARY_WEAPONS[id].name}</span>
+                          </div>
+                          {locked && <Lock className="h-3 w-3 shrink-0 text-amber-400" />}
                         </div>
                         <div
                           className={`mt-0.5 truncate text-[10px] ${
-                            active ? 'text-cyan-100' : 'text-slate-400'
+                            active ? 'text-cyan-100' : locked ? 'text-amber-300/80' : 'text-slate-400'
                           }`}
                         >
-                          {b.templateName}
+                          {locked ? 'Pro Pass Unlock' : b.templateName}
                         </div>
                       </button>
                     );
@@ -7785,34 +8702,46 @@ export function ArenaShooter3D() {
                     Tune
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {(Object.keys(MELEE_WEAPONS) as MeleeId[]).map((id) => {
                     const b = weaponBuilds[id];
                     const active = loadout.melee === id;
+                    const locked = !isWeaponUnlocked(id, subscription.active);
                     return (
                       <button
                         key={id}
                         type="button"
-                        onClick={() => setLoadout((l) => ({ ...l, melee: id }))}
+                        onClick={() => {
+                          if (locked) {
+                            setSubModalOpen(true);
+                            return;
+                          }
+                          setLoadout((l) => ({ ...l, melee: id }));
+                        }}
                         className={`rounded-lg border px-2 py-2 text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'border-cyan-400 bg-cyan-600 text-white'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
+                          locked
+                            ? 'border-amber-500/35 bg-slate-900/75 text-slate-300 hover:border-amber-400'
+                            : active
+                              ? 'border-cyan-400 bg-cyan-600 text-white'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
                         }`}
                       >
-                        <div className="flex items-center gap-1 text-xs font-semibold">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
-                            style={{ backgroundColor: b.colorHex }}
-                          />
-                          <span className="truncate">{MELEE_WEAPONS[id].name}</span>
+                        <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-xs border border-white/40"
+                              style={{ backgroundColor: b.colorHex }}
+                            />
+                            <span className="truncate">{MELEE_WEAPONS[id].name}</span>
+                          </div>
+                          {locked && <Lock className="h-3 w-3 shrink-0 text-amber-400" />}
                         </div>
                         <div
                           className={`mt-0.5 truncate text-[10px] ${
-                            active ? 'text-cyan-100' : 'text-slate-400'
+                            active ? 'text-cyan-100' : locked ? 'text-amber-300/80' : 'text-slate-400'
                           }`}
                         >
-                          {b.templateName}
+                          {locked ? 'Pro Pass Unlock' : b.templateName}
                         </div>
                       </button>
                     );
@@ -7871,13 +8800,13 @@ export function ArenaShooter3D() {
               </div>
             </div>
 
-            {/* Squad Mode (1v1 - 5v5), Rival AI Skill Tier & Start */}
+            {/* Squad Mode (1v1 - 6v6), Rival AI Skill Tier & Start */}
             <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-cyan-500/20 pt-4">
               <div className="flex flex-wrap items-end gap-4">
                 <div>
                   <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-slate-400">
                     <Users className="h-3.5 w-3.5 text-cyan-400" />
-                    SQUAD SIZE (1v1 – 5v5)
+                    SQUAD SIZE (1v1 – 6v6 · MAX 12)
                   </div>
                   <div className="flex items-center gap-1.5">
                     {TEAM_SIZES.map((sz) => (
@@ -8058,7 +8987,16 @@ export function ArenaShooter3D() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {!isEquipped ? (
+                  {!isWeaponUnlocked(workshopWeaponId, subscription.active) ? (
+                    <button
+                      type="button"
+                      onClick={() => setSubModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-950/75 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-900/80 cursor-pointer"
+                    >
+                      <Crown className="h-3.5 w-3.5 text-amber-300" />
+                      Unlock with Pro Pass
+                    </button>
+                  ) : !isEquipped ? (
                     <button
                       type="button"
                       onClick={() => equipWeaponInLoadout(workshopWeaponId)}
@@ -8095,10 +9033,11 @@ export function ArenaShooter3D() {
                 </div>
               </div>
 
-              {/* All 13 Weapons Switcher */}
+              {/* All Weapons Switcher */}
               <div className="mt-3 flex flex-wrap gap-1.5 border-b border-cyan-500/20 pb-3">
                 {ALL_WEAPON_LIST.map((w) => {
                   const selected = w.id === workshopWeaponId;
+                  const locked = !isWeaponUnlocked(w.id, subscription.active);
                   const equipped =
                     loadout.primary === w.id ||
                     loadout.secondary === w.id ||
@@ -8112,7 +9051,9 @@ export function ArenaShooter3D() {
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                         selected
                           ? 'border-cyan-400 bg-cyan-600 text-white'
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
+                          : locked
+                            ? 'border-amber-500/35 bg-slate-900 text-amber-200 hover:border-amber-400'
+                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50'
                       }`}
                     >
                       <span
@@ -8120,6 +9061,7 @@ export function ArenaShooter3D() {
                         style={{ backgroundColor: weaponBuilds[w.id].colorHex }}
                       />
                       <span>{w.name}</span>
+                      {locked && <Lock className="h-3 w-3 text-amber-400" />}
                       {equipped && (
                         <span
                           className={`text-[9px] font-mono uppercase ${
@@ -8425,20 +9367,29 @@ export function ArenaShooter3D() {
                     </div>
                     <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
                       {WEAPON_SKINS.map((skin) => {
-                        const unlocked = isSkinUnlocked(skin.id, career.level);
+                        const unlocked = isSkinUnlocked(
+                          skin.id,
+                          career.level,
+                          subscription.active
+                        );
                         const activeSkin = (activeBuild.skin ?? 'standard') === skin.id;
                         return (
                           <button
                             key={skin.id}
                             type="button"
-                            disabled={!unlocked}
+                            disabled={!unlocked && !skin.requiresSub}
                             onClick={() => {
-                              if (!unlocked) return;
+                              if (!unlocked) {
+                                if (skin.requiresSub) setSubModalOpen(true);
+                                return;
+                              }
                               updateWeaponBuild(workshopWeaponId, { skin: skin.id });
                             }}
                             className={`rounded-lg border p-2 text-left transition-colors ${
                               !unlocked
-                                ? 'border-slate-800 bg-slate-950/60 opacity-60 cursor-not-allowed'
+                                ? skin.requiresSub
+                                  ? 'border-amber-500/40 bg-slate-950/75 opacity-90 hover:border-amber-400 cursor-pointer'
+                                  : 'border-slate-800 bg-slate-950/60 opacity-60 cursor-not-allowed'
                                 : activeSkin
                                   ? 'border-cyan-400 bg-cyan-950/75 text-white cursor-pointer shadow-[0_0_12px_rgba(34,211,238,0.28)]'
                                   : 'border-slate-700 bg-slate-950/85 text-slate-200 hover:border-cyan-500/45 cursor-pointer'
@@ -8453,7 +9404,7 @@ export function ArenaShooter3D() {
                               {!unlocked ? (
                                 <span className="inline-flex items-center gap-0.5 shrink-0 font-mono text-[9px] text-amber-400 tabular-nums">
                                   <Lock className="h-2.5 w-2.5" />
-                                  LV {skin.unlockLevel}
+                                  {skin.requiresSub ? 'PRO PASS' : `LV ${skin.unlockLevel}`}
                                 </span>
                               ) : activeSkin ? (
                                 <span className="shrink-0 font-mono text-[9px] text-cyan-300">
@@ -9366,6 +10317,227 @@ export function ArenaShooter3D() {
         />
       )}
 
+      {/* PRO PASS PAID SUBSCRIPTION CHECKOUT & MANAGEMENT MODAL */}
+      {subModalOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-xl border border-amber-400/50 bg-slate-950 p-5 sm:p-6 shadow-[0_0_48px_rgba(251,191,36,0.18)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold tracking-wider text-amber-400">
+                  <Crown className="h-4 w-4" />
+                  SHELL SHOCKERS PRO PASS MEMBERSHIP
+                </div>
+                <h2 className="mt-0.5 font-display text-2xl font-bold text-white">
+                  Unlock Premium Weapons &amp; Exotic Skins
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubModalOpen(false)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-cyan-500/30 bg-slate-900/90 p-3">
+                <div className="font-mono text-[11px] font-bold tracking-wider text-cyan-300">
+                  5 PREMIUM WEAPONS UNLOCKED
+                </div>
+                <ul className="mt-2 space-y-1 text-xs text-slate-200">
+                  <li>• Plasma Railgun — Zero-drop hyper-rail beam</li>
+                  <li>• Void Vector SMG — 960 RPM quantum SMG</li>
+                  <li>• Cryo Lance — High-velocity cryo launcher</li>
+                  <li>• Apex Mag-50 — Heavy gold-core hand cannon</li>
+                  <li>• Plasma Halberd — Extended thermal polearm</li>
+                </ul>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-slate-900/90 p-3">
+                <div className="font-mono text-[11px] font-bold tracking-wider text-amber-300">
+                  7 PRO PASS WEAPON SKINS
+                </div>
+                <ul className="mt-2 space-y-1 text-xs text-slate-200">
+                  <li>• Obsidian Dragon · Prismatic Chrome · Cyber Sovereign</li>
+                  <li>• Crimson Damascus · Solar Apex · Auric Prestige</li>
+                  <li>• Quantum Nebula · Instant unlock across all slots</li>
+                </ul>
+              </div>
+            </div>
+
+            {subscription.active ? (
+              <div className="mt-4 rounded-xl border border-emerald-500/45 bg-emerald-950/35 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-5 w-5 text-emerald-400" />
+                    <span className="font-display text-base font-bold text-white">
+                      PRO PASS ACTIVE ({subscription.plan === 'annual' ? 'ANNUAL' : 'MONTHLY'})
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs text-emerald-300">
+                    CARD ENDING IN •••• {subscription.cardLast4 ?? '0000'}
+                  </span>
+                </div>
+                <div className="mt-2 font-mono text-xs text-slate-300">
+                  Member: {subscription.holderName || callsign} · Renews:{' '}
+                  {subscription.renewsAt
+                    ? new Date(subscription.renewsAt).toLocaleDateString()
+                    : 'Active'}
+                </div>
+                {subError && (
+                  <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/60 px-3 py-1.5 text-xs text-rose-200">
+                    {subError}
+                  </div>
+                )}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubModalOpen(false);
+                      openWorkshopFor('plasma_railgun');
+                    }}
+                    className="rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 cursor-pointer"
+                  >
+                    Equip Pro Weapons &amp; Skins
+                  </button>
+                  <button
+                    type="button"
+                    disabled={subLoading}
+                    onClick={handleCancelSubscription}
+                    className="rounded-lg border border-rose-500/50 bg-rose-950/65 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-900/75 disabled:opacity-50 cursor-pointer"
+                  >
+                    {subLoading ? 'Cancelling...' : 'Cancel Subscription'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {(
+                    [
+                      {
+                        id: 'monthly' as SubscriptionPlanId,
+                        title: 'Monthly Pro Pass',
+                        price: '$9.99 / mo',
+                        note: 'Flexible monthly billing · Cancel anytime',
+                      },
+                      {
+                        id: 'annual' as SubscriptionPlanId,
+                        title: 'Annual Pro Pass',
+                        price: '$79.99 / yr',
+                        note: 'Save 33% · Full year access',
+                      },
+                    ] as const
+                  ).map((plan) => {
+                    const active = subPlan === plan.id;
+                    return (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => setSubPlan(plan.id)}
+                        className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-amber-400 bg-amber-950/50 text-white shadow-[0_0_18px_rgba(251,191,36,0.2)]'
+                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-500/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-display text-sm font-bold">{plan.title}</span>
+                          <span className="font-mono text-sm font-bold text-amber-300">
+                            {plan.price}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-400">{plan.note}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 p-3.5 sm:grid-cols-2">
+                  <label className="block sm:col-span-2 text-xs">
+                    <span className="font-mono text-[10px] font-semibold text-slate-400">
+                      CARDHOLDER NAME
+                    </span>
+                    <input
+                      type="text"
+                      value={subHolderName}
+                      onChange={(e) => setSubHolderName(e.target.value)}
+                      placeholder="Alex Mercer"
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block sm:col-span-2 text-xs">
+                    <span className="font-mono text-[10px] font-semibold text-slate-400">
+                      CARD NUMBER
+                    </span>
+                    <input
+                      type="text"
+                      value={subCardNumber}
+                      onChange={(e) =>
+                        setSubCardNumber(
+                          e.target.value
+                            .replace(/[^\d\s-]/g, '')
+                            .slice(0, 23)
+                        )
+                      }
+                      placeholder="4242 4242 4242 4242"
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] font-semibold text-slate-400">
+                      EXPIRY (MM/YY)
+                    </span>
+                    <input
+                      type="text"
+                      value={subExpiry}
+                      onChange={(e) => setSubExpiry(e.target.value.slice(0, 5))}
+                      placeholder="12/28"
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] font-semibold text-slate-400">
+                      CVC
+                    </span>
+                    <input
+                      type="text"
+                      value={subCvc}
+                      onChange={(e) => setSubCvc(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="888"
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                {subError && (
+                  <div className="rounded-md border border-rose-500/50 bg-rose-950/60 px-3 py-1.5 text-xs text-rose-200">
+                    {subError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-mono text-[11px] text-slate-400">
+                    Instant unlock synced to your multiplayer profile.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={subLoading}
+                    onClick={handleSubscribeSubmit}
+                    className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 font-display text-xs font-bold tracking-wide text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CreditCard className="h-4 w-4" />
+                    {subLoading
+                      ? 'PROCESSING...'
+                      : `ACTIVATE PRO PASS (${subPlan === 'annual' ? '$79.99/YR' : '$9.99/MO'})`}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* MATCH VICTORY / DEFEAT DEBRIEF */}
       {gameState === 'GAME_OVER' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/85 p-4 overflow-y-auto">
@@ -9425,7 +10597,7 @@ export function ArenaShooter3D() {
             {mpRoom && mpRoom.players.length > 0 && (
               <div className="mt-4 rounded-lg border border-cyan-500/30 bg-slate-900/90 p-3.5">
                 <div className="mb-2 font-mono text-[11px] font-bold tracking-wider text-cyan-300">
-                  MULTIPLAYER MATCH SCOREBOARD · ROOM {mpRoom.code}
+                  MULTIPLAYER MATCH SCOREBOARD · {mpRoom.name} · {mpRoom.region}
                 </div>
                 <div className="space-y-1.5 font-mono text-xs">
                   <div className="grid grid-cols-[1fr_70px_54px_54px_70px] gap-2 border-b border-slate-800 pb-1 text-[10px] text-slate-400">

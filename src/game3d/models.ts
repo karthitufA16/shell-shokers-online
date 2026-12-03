@@ -3788,6 +3788,84 @@ function getWeaponSkinMaterial(
     emissiveHex = 0x7e22ce;
     emissiveIntensity = 0.24;
     envMapIntensity = 1.2;
+  } else if (skinId === 'obsidian_dragon') {
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, size, size);
+    rCtx.fillStyle = '#707070';
+    rCtx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y += 22) {
+      for (let x = 0; x < size; x += 22) {
+        const ox = (y / 22) % 2 === 0 ? x : x + 11;
+        ctx.fillStyle = '#18181b';
+        ctx.beginPath();
+        ctx.arc(ox, y, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = (x + y) % 44 === 0 ? '#f97316' : '#dc2626';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        rCtx.strokeStyle = '#252525';
+        rCtx.beginPath();
+        rCtx.arc(ox, y, 10, 0, Math.PI * 2);
+        rCtx.stroke();
+      }
+    }
+    metalness = 0.78;
+    roughness = 0.28;
+    clearcoat = 0.72;
+    emissiveHex = 0xea580c;
+    emissiveIntensity = 0.34;
+    envMapIntensity = 1.05;
+  } else if (skinId === 'prismatic_chrome') {
+    const grad = ctx.createLinearGradient(0, 0, size, size);
+    grad.addColorStop(0, '#06b6d4');
+    grad.addColorStop(0.28, '#ec4899');
+    grad.addColorStop(0.56, '#a855f7');
+    grad.addColorStop(0.82, '#38bdf8');
+    grad.addColorStop(1, '#22d3ee');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    rCtx.fillStyle = '#1a1a1a';
+    rCtx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.lineWidth = 1.6;
+    for (let i = -size; i < size * 2; i += 20) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + size, size);
+      ctx.stroke();
+    }
+    metalness = 0.96;
+    roughness = 0.12;
+    clearcoat = 1.0;
+    clearcoatRoughness = 0.05;
+    emissiveHex = 0x22d3ee;
+    emissiveIntensity = 0.14;
+    envMapIntensity = 1.35;
+  } else if (skinId === 'cyber_gold_weave') {
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, size, size);
+    rCtx.fillStyle = '#555555';
+    rCtx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y += 16) {
+      for (let x = 0; x < size; x += 16) {
+        const gold = ((x + y) / 16) % 3 === 0;
+        ctx.fillStyle = gold ? '#eab308' : '#111827';
+        ctx.fillRect(x + 1, y + 1, 14, 14);
+        if (gold) {
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(x + 3, y + 3, 10, 3);
+        }
+        rCtx.fillStyle = gold ? '#1e1e1e' : '#787878';
+        rCtx.fillRect(x + 1, y + 1, 14, 14);
+      }
+    }
+    metalness = 0.88;
+    roughness = 0.24;
+    clearcoat = 0.85;
+    clearcoatRoughness = 0.14;
+    emissiveHex = 0xca8a04;
+    emissiveIntensity = 0.18;
+    envMapIntensity = 1.2;
   }
 
   const map = new THREE.CanvasTexture(albedo);
@@ -3937,6 +4015,109 @@ export function buildRivalsViewmodel(
     primaryGroup.add(sideBracket, scopeBody, scopeLens);
 
     muzzleTipZ = -0.96;
+  } else if (loadout.primary === 'plasma_railgun') {
+    // Electromagnetic Dual-Rail Sniper Platform
+    const coreHousing = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.11, 0.42), primarySkinMat);
+    coreHousing.position.set(0, 0.015, -0.15);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.115, 0.24), primaryUpperMat);
+    stock.position.set(0, -0.005, 0.14);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.13, 0.068), mats.gloveDark);
+    pGrip.position.set(0, -0.085, -0.02);
+    pGrip.rotation.x = 0.26;
+    primaryGroup.add(coreHousing, stock, pGrip);
+
+    // Split top/bottom electromagnetic rails + glowing plasma core rod
+    const topRailBar = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.024, 0.64), primaryUpperMat);
+    topRailBar.position.set(0, 0.064, -0.6);
+    const botRailBar = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.024, 0.64), primaryUpperMat);
+    botRailBar.position.set(0, 0.006, -0.6);
+    const plasmaRod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.62, 10), accentMat0);
+    plasmaRod.rotation.x = Math.PI / 2;
+    plasmaRod.position.set(0, 0.035, -0.6);
+    primaryGroup.add(topRailBar, botRailBar, plasmaRod);
+
+    [-0.46, -0.62, -0.78, -0.9].forEach((cz) => {
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.006, 6, 16), accentMat0);
+      collar.position.set(0, 0.035, cz);
+      primaryGroup.add(collar);
+    });
+
+    const boltSlider = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.024, 0.09), mats.chrome);
+    boltSlider.position.set(0.045, 0.04, -0.14);
+    primaryBolt.add(boltSlider);
+    const magCell = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.13, 0.08), accentMat0);
+    magCell.position.set(0, -0.09, -0.22);
+    primaryMag.add(magCell);
+    primaryGroup.add(primaryBolt, primaryMag);
+
+    // Holographic Rail Optic
+    const scopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 0.24, 14), mats.gunmetal);
+    scopeTube.rotation.x = Math.PI / 2;
+    scopeTube.position.set(0, 0.128, -0.16);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.022, 14), mats.opticGlass);
+    lens.position.set(0, 0.128, -0.281);
+    lens.rotation.y = Math.PI;
+    primaryGroup.add(scopeTube, lens);
+
+    muzzleTipZ = -0.94;
+  } else if (loadout.primary === 'cryo_cannon') {
+    // Pressurized Cryo-Plasma Heavy Cannon
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.78, 16), primaryUpperMat);
+    body.rotation.x = Math.PI / 2;
+    body.position.set(0, 0.032, -0.34);
+    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.092, 0.42), primarySkinMat);
+    shroud.position.set(0, 0.025, -0.26);
+    primaryGroup.add(body, shroud);
+
+    [-0.062, 0.062].forEach((sx) => {
+      const cryoTank = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.34, 12), accentMat0);
+      cryoTank.rotation.x = Math.PI / 2;
+      cryoTank.position.set(sx, 0.025, -0.32);
+      primaryGroup.add(cryoTank);
+    });
+    const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.054, 0.14, 14), mats.chrome);
+    bell.rotation.x = Math.PI / 2;
+    bell.position.set(0, 0.032, -0.78);
+    const coreTip = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), accentMat0);
+    coreTip.position.set(0, 0.032, -0.82);
+    primaryBolt.add(coreTip);
+    const cryoCell = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.11, 0.14), accentMat0);
+    cryoCell.position.set(0, -0.065, -0.26);
+    primaryMag.add(cryoCell);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.13, 0.068), mats.gloveDark);
+    pGrip.position.set(0, -0.08, -0.02);
+    pGrip.rotation.x = 0.25;
+    primaryGroup.add(bell, primaryBolt, primaryMag, pGrip);
+
+    muzzleTipZ = -0.86;
+  } else if (loadout.primary === 'void_smg') {
+    // Compact High-RPM Vector Bullpup SMG
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.125, 0.44), primarySkinMat);
+    body.position.set(0, 0.02, -0.18);
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.052, 0.46), primaryUpperMat);
+    upper.position.set(0, 0.082, -0.22);
+    const plasmaWindow = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.026, 0.18), accentMat0);
+    plasmaWindow.position.set(0, 0.035, -0.22);
+    const shroudBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.26, 12), mats.gunmetal);
+    shroudBarrel.rotation.x = Math.PI / 2;
+    shroudBarrel.position.set(0, 0.045, -0.54);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.125, 0.064), mats.gloveDark);
+    pGrip.position.set(0, -0.085, -0.02);
+    pGrip.rotation.x = 0.26;
+    const vectorMag = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.24, 0.064), mats.matteTrim);
+    vectorMag.position.set(0, -0.12, -0.28);
+    vectorMag.rotation.x = 0.25;
+    primaryMag.add(vectorMag);
+    const vBolt = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 0.07), mats.chrome);
+    vBolt.position.set(0.04, 0.065, -0.22);
+    primaryBolt.add(vBolt);
+    const holo = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.042, 0.075), mats.armorDark);
+    holo.position.set(0, 0.125, -0.16);
+    const holoDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 6, 6), accentMat0);
+    holoDot.position.set(0, 0.125, -0.16);
+    primaryGroup.add(body, upper, plasmaWindow, shroudBarrel, pGrip, primaryMag, primaryBolt, holo, holoDot);
+
+    muzzleTipZ = -0.68;
   } else {
     // Upper & Lower Receiver
     const receiverLower = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.095, 0.38), primarySkinMat);
@@ -4202,6 +4383,12 @@ export function buildRivalsViewmodel(
     cylinder.rotation.x = Math.PI / 2;
     cylinder.position.set(0, 0.025, -0.11);
     secondaryGroup.add(cylinder);
+  } else if (loadout.secondary === 'cyber_deagle') {
+    const heavyRib = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.034, 0.29), secSkinMat);
+    heavyRib.position.set(0, 0.052, -0.18);
+    const compBlock = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.064, 0.095), accentMat1);
+    compBlock.position.set(0, 0.024, -0.32);
+    secondaryGroup.add(heavyRib, compBlock);
   }
 
   const sGrip = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.13, 0.068), mats.gloveDark);
@@ -4268,7 +4455,13 @@ export function buildRivalsViewmodel(
   meleeGroup.add(tsuba, emitterRing);
 
   const baseBladeLen =
-    loadout.melee === 'katana' ? 0.72 : loadout.melee === 'scythe' ? 0.82 : 0.38;
+    loadout.melee === 'katana'
+      ? 0.72
+      : loadout.melee === 'scythe'
+        ? 0.82
+        : loadout.melee === 'laser_halberd'
+          ? 0.96
+          : 0.38;
   const bladeLen = baseBladeLen * meleeSpec.reachMult;
   const blade = new THREE.Mesh(new THREE.BoxGeometry(0.014, bladeLen, 0.042), bladeMat);
   blade.position.set(0, 0.28 + (bladeLen - baseBladeLen) * 0.35, -0.22);
@@ -4290,6 +4483,21 @@ export function buildRivalsViewmodel(
     );
     hookEdge.position.set(0, 0.58 + (bladeLen - baseBladeLen) * 0.6, -0.45);
     meleeGroup.add(hook, hookEdge);
+  } else if (loadout.melee === 'laser_halberd') {
+    const axeBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.022, 0.24, 0.22 * meleeSpec.reachMult),
+      bladeMat
+    );
+    axeBody.position.set(0, 0.62 + (bladeLen - baseBladeLen) * 0.55, -0.38);
+    const axeEdge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.26, 0.06 * meleeSpec.reachMult),
+      plasmaEdgeMat
+    );
+    axeEdge.position.set(0, 0.62 + (bladeLen - baseBladeLen) * 0.55, -0.5);
+    const backSpike = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.14, 6), plasmaEdgeMat);
+    backSpike.rotation.x = Math.PI / 2;
+    backSpike.position.set(0, 0.66 + (bladeLen - baseBladeLen) * 0.55, -0.18);
+    meleeGroup.add(axeBody, axeEdge, backSpike);
   }
 
   // ---------------- SLOT 3: TACTICAL UTILITY ----------------
@@ -4367,3 +4575,432 @@ export function buildRivalsViewmodel(
     secondaryMag,
   };
 }
+
+export interface ShootingRangeTarget {
+  id: string;
+  label: string;
+  kind: 'static' | 'moving' | 'popup' | 'dummy';
+  root: THREE.Group;
+  hingeGroup: THREE.Group;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  rangeX: number;
+  speed: number;
+  phase: number;
+  hp: number;
+  maxHp: number;
+  downTimer: number;
+  hitFlashTimer: number;
+}
+
+export interface ShootingRangeCourse {
+  group: THREE.Group;
+  targets: ShootingRangeTarget[];
+  halfX: number;
+  halfZ: number;
+  benches: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; height: number }>;
+}
+
+function makeRangeDistanceFloorTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 1024;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  // Subtle metallic grid
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= 1024; i += 64) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, 1024);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i);
+    ctx.lineTo(1024, i);
+    ctx.stroke();
+  }
+
+  // Firing lanes
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.4)';
+  ctx.lineWidth = 4;
+  [256, 512, 768].forEach((lx) => {
+    ctx.beginPath();
+    ctx.moveTo(lx, 120);
+    ctx.lineTo(lx, 860);
+    ctx.stroke();
+  });
+
+  // Range distance bands & stenciled labels (z = 20m firing line down to -28m)
+  const markers = [
+    { y: 720, label: '10M · CLOSE' },
+    { y: 560, label: '20M · MID' },
+    { y: 380, label: '35M · LONG' },
+    { y: 200, label: '50M · PRECISION' },
+  ];
+  ctx.font = '700 28px Orbitron, sans-serif';
+  ctx.textAlign = 'center';
+  markers.forEach((m) => {
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+    ctx.fillRect(80, m.y - 26, 864, 34);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(80, m.y + 8);
+    ctx.lineTo(944, m.y + 8);
+    ctx.stroke();
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText(m.label, 512, m.y);
+  });
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function buildShootingRangeCourse(
+  mats: MaterialPalette,
+  shadowTex: THREE.CanvasTexture
+): ShootingRangeCourse {
+  const halfX = 22;
+  const halfZ = 30;
+  const group = new THREE.Group();
+  const targets: ShootingRangeTarget[] = [];
+
+  // 1. Tactical Range Floor with Stenciled Distance Bands
+  const floorTex = makeRangeDistanceFloorTexture();
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(halfX * 2, halfZ * 2),
+    new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.72,
+      metalness: 0.18,
+    })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  // 2. Perimeter Armored Walls & Backstop Wall (z = -29)
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: 0x162033,
+    roughness: 0.78,
+    metalness: 0.35,
+  });
+  const backstop = new THREE.Mesh(new THREE.BoxGeometry(halfX * 2 + 1, 7.5, 1.2), wallMat);
+  backstop.position.set(0, 3.75, -halfZ);
+  backstop.receiveShadow = true;
+  group.add(backstop);
+
+  // Illuminated Cyan Backstop Chevron Header
+  const backStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(halfX * 1.8, 0.25, 0.2),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+  );
+  backStrip.position.set(0, 6.2, -halfZ + 0.65);
+  group.add(backStrip);
+
+  [-halfX, halfX].forEach((wx) => {
+    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(1.0, 5.2, halfZ * 2), wallMat);
+    sideWall.position.set(wx, 2.6, 0);
+    group.add(sideWall);
+  });
+  const rearWall = new THREE.Mesh(new THREE.BoxGeometry(halfX * 2 + 1, 5.2, 1.0), wallMat);
+  rearWall.position.set(0, 2.6, halfZ);
+  group.add(rearWall);
+
+  // Overhead Gantry Light Trusses
+  const lightBarMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+  [-18, -4, 10, 22].forEach((tz) => {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(halfX * 2, 0.38, 0.45), mats.armorDark);
+    beam.position.set(0, 7.4, tz);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(16, 0.14, 0.28), lightBarMat);
+    lamp.position.set(0, 7.15, tz);
+    group.add(beam, lamp);
+  });
+
+  // 3. Firing Line Benches & Lane Dividers around z = 18
+  const benches: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; height: number }> = [];
+  [-10, 0, 10].forEach((bx) => {
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.96, 1.2), mats.armorSlate);
+    desk.position.set(bx, 0.48, 17.5);
+    desk.castShadow = true;
+    desk.receiveShadow = true;
+    const deskTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(4.45, 0.12, 1.25),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+    );
+    deskTrim.position.set(bx, 0.94, 17.5);
+    group.add(desk, deskTrim);
+    benches.push({
+      minX: bx - 2.2,
+      maxX: bx + 2.2,
+      minZ: 16.9,
+      maxZ: 18.1,
+      height: 0.96,
+    });
+  });
+
+  [-5, 5].forEach((dx) => {
+    const divider = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.4, 3.2), mats.armorDark);
+    divider.position.set(dx, 1.2, 18.8);
+    group.add(divider);
+    benches.push({
+      minX: dx - 0.14,
+      maxX: dx + 0.14,
+      minZ: 17.2,
+      maxZ: 20.4,
+      height: 2.4,
+    });
+  });
+
+  // Helper to build Precision Plate / Pop-up / Moving Target Stand
+  const addPlateTarget = (opts: {
+    id: string;
+    label: string;
+    kind: 'static' | 'moving' | 'popup';
+    x: number;
+    z: number;
+    rangeX: number;
+    speed: number;
+    phase: number;
+    maxHp: number;
+    accentHex: number;
+  }) => {
+    const root = new THREE.Group();
+    root.position.set(opts.x, 0, opts.z);
+
+    if (opts.kind === 'moving') {
+      const railLen = opts.rangeX * 2 + 1.4;
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(railLen, 0.14, 0.34),
+        mats.gunmetal
+      );
+      rail.position.set(0, 0.07, 0);
+      // Add rail statically at base position in group so it spans the track
+      rail.position.set(opts.x, 0.07, opts.z);
+      group.add(rail);
+    }
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.16, 0.6), mats.armorDark);
+    base.position.y = 0.08;
+    root.add(base);
+
+    const hingeGroup = new THREE.Group();
+    hingeGroup.position.set(0, 0.16, 0);
+    root.add(hingeGroup);
+
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.45, 10), mats.armorSlate);
+    post.position.y = 0.72;
+    hingeGroup.add(post);
+
+    const outerPlate = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68, 0.68, 0.12, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.4,
+        metalness: 0.2,
+      })
+    );
+    outerPlate.rotation.x = Math.PI / 2;
+    outerPlate.position.set(0, 1.56, 0);
+    outerPlate.userData = { rangeTargetId: opts.id, isCritZone: false };
+    hingeGroup.add(outerPlate);
+
+    const midRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 0.45, 0.135, 22),
+      new THREE.MeshStandardMaterial({
+        color: opts.accentHex,
+        emissive: opts.accentHex,
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+      })
+    );
+    midRing.rotation.x = Math.PI / 2;
+    midRing.position.set(0, 1.56, 0.005);
+    midRing.userData = { rangeTargetId: opts.id, isCritZone: false };
+    hingeGroup.add(midRing);
+
+    const bullseye = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.21, 0.21, 0.15, 18),
+      new THREE.MeshStandardMaterial({
+        color: 0xf43f5e,
+        emissive: 0xe11d48,
+        emissiveIntensity: 0.9,
+        roughness: 0.25,
+      })
+    );
+    bullseye.rotation.x = Math.PI / 2;
+    bullseye.position.set(0, 1.56, 0.01);
+    bullseye.userData = { rangeTargetId: opts.id, isCritZone: true };
+    hingeGroup.add(bullseye);
+
+    group.add(root);
+    targets.push({
+      id: opts.id,
+      label: opts.label,
+      kind: opts.kind,
+      root,
+      hingeGroup,
+      baseX: opts.x,
+      baseY: 0,
+      baseZ: opts.z,
+      rangeX: opts.rangeX,
+      speed: opts.speed,
+      phase: opts.phase,
+      hp: opts.maxHp,
+      maxHp: opts.maxHp,
+      downTimer: 0,
+      hitFlashTimer: 0,
+    });
+  };
+
+  // Static Precision Bullseyes (10m, 20m, 35m)
+  addPlateTarget({
+    id: 'static-10m',
+    label: '10M Plate',
+    kind: 'static',
+    x: -11,
+    z: 7,
+    rangeX: 0,
+    speed: 0,
+    phase: 0,
+    maxHp: 100,
+    accentHex: 0x38bdf8,
+  });
+  addPlateTarget({
+    id: 'static-20m',
+    label: '20M Plate',
+    kind: 'static',
+    x: 0,
+    z: -3,
+    rangeX: 0,
+    speed: 0,
+    phase: 0,
+    maxHp: 100,
+    accentHex: 0x10b981,
+  });
+  addPlateTarget({
+    id: 'static-35m',
+    label: '50M Precision',
+    kind: 'static',
+    x: 11,
+    z: -24,
+    rangeX: 0,
+    speed: 0,
+    phase: 0,
+    maxHp: 100,
+    accentHex: 0xf59e0b,
+  });
+
+  // Moving Strafe Rail Targets
+  addPlateTarget({
+    id: 'rail-fast',
+    label: '15M Track',
+    kind: 'moving',
+    x: -7,
+    z: 1,
+    rangeX: 5.5,
+    speed: 4.4,
+    phase: 0.4,
+    maxHp: 120,
+    accentHex: 0x22d3ee,
+  });
+  addPlateTarget({
+    id: 'rail-mid',
+    label: '28M Track',
+    kind: 'moving',
+    x: 7,
+    z: -11,
+    rangeX: 6.2,
+    speed: 6.0,
+    phase: 1.9,
+    maxHp: 120,
+    accentHex: 0xa855f7,
+  });
+  addPlateTarget({
+    id: 'rail-deep',
+    label: '42M Track',
+    kind: 'moving',
+    x: 0,
+    z: -21,
+    rangeX: 8.5,
+    speed: 7.4,
+    phase: 3.1,
+    maxHp: 140,
+    accentHex: 0xf43f5e,
+  });
+
+  // Pop-Up Reaction Flick Targets
+  addPlateTarget({
+    id: 'popup-left',
+    label: '12M Pop-Up',
+    kind: 'popup',
+    x: -14,
+    z: -1,
+    rangeX: 0,
+    speed: 0,
+    phase: 0,
+    maxHp: 70,
+    accentHex: 0xfacc15,
+  });
+  addPlateTarget({
+    id: 'popup-right',
+    label: '22M Pop-Up',
+    kind: 'popup',
+    x: 14,
+    z: -7,
+    rangeX: 0,
+    speed: 0,
+    phase: 0,
+    maxHp: 70,
+    accentHex: 0xfacc15,
+  });
+
+  // 2 Humanoid Target Dummies (Stationary + Strafing) using buildRivalCharacter
+  const dummyConfigs = [
+    { id: 'dummy-18m', label: '18M Bot Dummy', x: -5.5, z: -6, rangeX: 0, speed: 0, phase: 0 },
+    { id: 'dummy-30m', label: '30M Strafe Dummy', x: 5.5, z: -15, rangeX: 5.2, speed: 5.2, phase: 1.2 },
+  ];
+  dummyConfigs.forEach((cfg) => {
+    const rig = buildRivalCharacter(mats, shadowTex, 'enemy', cfg.id);
+    rig.root.position.set(cfg.x, 0, cfg.z);
+    rig.root.traverse((obj) => {
+      obj.userData = {
+        ...obj.userData,
+        rangeTargetId: cfg.id,
+        isRival: false,
+      };
+    });
+    group.add(rig.root);
+    targets.push({
+      id: cfg.id,
+      label: cfg.label,
+      kind: 'dummy',
+      root: rig.root,
+      hingeGroup: rig.bodyGroup,
+      baseX: cfg.x,
+      baseY: 0,
+      baseZ: cfg.z,
+      rangeX: cfg.rangeX,
+      speed: cfg.speed,
+      phase: cfg.phase,
+      hp: 150,
+      maxHp: 150,
+      downTimer: 0,
+      hitFlashTimer: 0,
+    });
+  });
+
+  return {
+    group,
+    targets,
+    halfX,
+    halfZ,
+    benches,
+  };
+}
+

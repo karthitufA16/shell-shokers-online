@@ -1,5 +1,6 @@
 export type ShooterState =
   | 'TITLE_MENU'
+  | 'SHOOTING_RANGE'
   | 'ROUND_QUIZ'
   | 'PLAYING'
   | 'ROUND_END'
@@ -132,10 +133,19 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
   },
 };
 
-export type PrimaryId = 'assault_rifle' | 'burst_rifle' | 'sniper' | 'shotgun' | 'rpg';
-export type SecondaryId = 'revolver' | 'handgun' | 'uzi';
-export type MeleeId = 'katana' | 'scythe' | 'knife';
+export type PrimaryId =
+  | 'assault_rifle'
+  | 'burst_rifle'
+  | 'sniper'
+  | 'shotgun'
+  | 'rpg'
+  | 'plasma_railgun'
+  | 'void_smg'
+  | 'cryo_cannon';
+export type SecondaryId = 'revolver' | 'handgun' | 'uzi' | 'cyber_deagle';
+export type MeleeId = 'katana' | 'scythe' | 'knife' | 'laser_halberd';
 export type UtilityId = 'grenade' | 'medkit' | 'flashbang';
+export type WeaponId = PrimaryId | SecondaryId | MeleeId | UtilityId;
 export type SlotIndex = 0 | 1 | 2 | 3;
 
 export type FinisherId =
@@ -148,6 +158,18 @@ export type FinisherId =
   | 'supernova_blast';
 
 export type DifficultyId = 'rookie' | 'ranked' | 'nemesis';
+
+export type SubscriptionPlanId = 'monthly' | 'annual';
+
+export interface SubscriptionStatus {
+  active: boolean;
+  plan: SubscriptionPlanId | null;
+  subscriberId: string;
+  holderName: string;
+  cardLast4: string | null;
+  startedAt: string | null;
+  renewsAt: string | null;
+}
 
 export interface GunSpec {
   id: string;
@@ -168,6 +190,8 @@ export interface GunSpec {
   splashRadius?: number;
   color: number;
   recoilKick: number;
+  premium?: boolean;
+  tagline?: string;
 }
 
 export interface MeleeSpec {
@@ -179,6 +203,8 @@ export interface MeleeSpec {
   speedBonus: number;
   dashImpulse: number;
   color: number;
+  premium?: boolean;
+  tagline?: string;
 }
 
 export interface UtilitySpec {
@@ -279,6 +305,65 @@ export const PRIMARY_WEAPONS: Record<PrimaryId, GunSpec> = {
     color: 0xf97316,
     recoilKick: 0.22,
   },
+  plasma_railgun: {
+    id: 'plasma_railgun',
+    name: 'Plasma Railgun',
+    category: 'primary',
+    damage: 84,
+    headshotMult: 2.1,
+    fireInterval: 0.78,
+    magSize: 6,
+    reloadTime: 1.35,
+    pellets: 1,
+    spread: 0.006,
+    adsSpread: 0.0003,
+    adsFov: 38,
+    auto: false,
+    color: 0x22d3ee,
+    recoilKick: 0.14,
+    premium: true,
+    tagline: 'Pro Pass · Zero-drop hyper-rail beam',
+  },
+  void_smg: {
+    id: 'void_smg',
+    name: 'Void Vector SMG',
+    category: 'primary',
+    damage: 14,
+    headshotMult: 1.8,
+    fireInterval: 0.062,
+    magSize: 36,
+    reloadTime: 1.0,
+    pellets: 1,
+    spread: 0.011,
+    adsSpread: 0.003,
+    adsFov: 60,
+    auto: true,
+    color: 0xc084fc,
+    recoilKick: 0.032,
+    premium: true,
+    tagline: 'Pro Pass · 960 RPM quantum-core SMG',
+  },
+  cryo_cannon: {
+    id: 'cryo_cannon',
+    name: 'Cryo Lance',
+    category: 'primary',
+    damage: 78,
+    headshotMult: 1.4,
+    fireInterval: 0.92,
+    magSize: 5,
+    reloadTime: 1.4,
+    pellets: 1,
+    spread: 0.006,
+    adsSpread: 0.0015,
+    adsFov: 54,
+    auto: false,
+    projectileSpeed: 54,
+    splashRadius: 5.8,
+    color: 0x38bdf8,
+    recoilKick: 0.15,
+    premium: true,
+    tagline: 'Pro Pass · High-velocity cryo-plasma cannon',
+  },
 };
 
 export const SECONDARY_WEAPONS: Record<SecondaryId, GunSpec> = {
@@ -333,6 +418,25 @@ export const SECONDARY_WEAPONS: Record<SecondaryId, GunSpec> = {
     color: 0x38bdf8,
     recoilKick: 0.035,
   },
+  cyber_deagle: {
+    id: 'cyber_deagle',
+    name: 'Apex Mag-50',
+    category: 'secondary',
+    damage: 48,
+    headshotMult: 2.05,
+    fireInterval: 0.34,
+    magSize: 7,
+    reloadTime: 0.95,
+    pellets: 1,
+    spread: 0.006,
+    adsSpread: 0.0008,
+    adsFov: 54,
+    auto: false,
+    color: 0xfacc15,
+    recoilKick: 0.13,
+    premium: true,
+    tagline: 'Pro Pass · Heavy gold-core hand cannon',
+  },
 };
 
 export const MELEE_WEAPONS: Record<MeleeId, MeleeSpec> = {
@@ -365,6 +469,18 @@ export const MELEE_WEAPONS: Record<MeleeId, MeleeSpec> = {
     speedBonus: 1.32,
     dashImpulse: 11.5,
     color: 0xe2e8f0,
+  },
+  laser_halberd: {
+    id: 'laser_halberd',
+    name: 'Plasma Halberd',
+    damage: 62,
+    cooldown: 0.48,
+    range: 4.2,
+    speedBonus: 1.26,
+    dashImpulse: 15.5,
+    color: 0xf43f5e,
+    premium: true,
+    tagline: 'Pro Pass · Extended-reach thermal plasma polearm',
   },
 };
 
@@ -450,10 +566,21 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultySpec> = {
   },
 };
 
-export type TeamSize = 1 | 2 | 3 | 4 | 5;
+export type TeamSize = 1 | 2 | 3 | 4 | 5 | 6;
 export type TeamSide = 'ally' | 'enemy';
 
-export const TEAM_SIZES: TeamSize[] = [1, 2, 3, 4, 5];
+export const MAX_SERVER_MEMBERS = 12;
+export const TEAM_SIZES: TeamSize[] = [1, 2, 3, 4, 5, 6];
+
+export interface ShootingRangeStats {
+  hits: number;
+  crits: number;
+  shots: number;
+  damage: number;
+  streak: number;
+  bestStreak: number;
+  lastTargetLabel: string | null;
+}
 
 export interface TeamRosterStatus {
   id: string;
@@ -552,13 +679,17 @@ export type WeaponSkinId =
   | 'crimson_damascus'
   | 'solar_amber'
   | 'auric_prestige'
-  | 'quantum_nebula';
+  | 'quantum_nebula'
+  | 'obsidian_dragon'
+  | 'prismatic_chrome'
+  | 'cyber_gold_weave';
 
 export interface WeaponSkinSpec {
   id: WeaponSkinId;
   name: string;
   subtitle: string;
   unlockLevel: number;
+  requiresSub?: boolean;
   previewGradient: string;
   accentHex: string;
 }
@@ -600,7 +731,8 @@ export const WEAPON_SKINS: WeaponSkinSpec[] = [
     id: 'crimson_damascus',
     name: 'Crimson Damascus',
     subtitle: 'Folded crimson & obsidian wave steel',
-    unlockLevel: 7,
+    unlockLevel: 1,
+    requiresSub: true,
     previewGradient: 'linear-gradient(135deg, #4c0519 0%, #be123c 50%, #fb7185 100%)',
     accentHex: '#f43f5e',
   },
@@ -608,7 +740,8 @@ export const WEAPON_SKINS: WeaponSkinSpec[] = [
     id: 'solar_amber',
     name: 'Solar Forge',
     subtitle: 'Industrial tungsten & molten amber chevrons',
-    unlockLevel: 9,
+    unlockLevel: 1,
+    requiresSub: true,
     previewGradient: 'linear-gradient(135deg, #431407 0%, #d97706 52%, #fbbf24 100%)',
     accentHex: '#f59e0b',
   },
@@ -616,7 +749,8 @@ export const WEAPON_SKINS: WeaponSkinSpec[] = [
     id: 'auric_prestige',
     name: 'Auric Prestige',
     subtitle: 'Clearcoated 24K brushed gold & onyx inlay',
-    unlockLevel: 12,
+    unlockLevel: 1,
+    requiresSub: true,
     previewGradient: 'linear-gradient(135deg, #713f12 0%, #eab308 48%, #fef08a 100%)',
     accentHex: '#facc15',
   },
@@ -624,15 +758,62 @@ export const WEAPON_SKINS: WeaponSkinSpec[] = [
     id: 'quantum_nebula',
     name: 'Quantum Nebula',
     subtitle: 'Iridescent cosmic plasma alloy',
-    unlockLevel: 15,
+    unlockLevel: 1,
+    requiresSub: true,
     previewGradient: 'linear-gradient(135deg, #3b0764 0%, #9333ea 45%, #22d3ee 100%)',
     accentHex: '#c084fc',
   },
+  {
+    id: 'obsidian_dragon',
+    name: 'Obsidian Magma',
+    subtitle: 'Pro Pass · Volcanic dragon-scale & ember veins',
+    unlockLevel: 1,
+    requiresSub: true,
+    previewGradient: 'linear-gradient(135deg, #18181b 0%, #991b1b 48%, #f97316 100%)',
+    accentHex: '#fb923c',
+  },
+  {
+    id: 'prismatic_chrome',
+    name: 'Prismatic Holo',
+    subtitle: 'Pro Pass · Dichroic titanium mirror finish',
+    unlockLevel: 1,
+    requiresSub: true,
+    previewGradient: 'linear-gradient(135deg, #06b6d4 0%, #ec4899 50%, #a855f7 100%)',
+    accentHex: '#22d3ee',
+  },
+  {
+    id: 'cyber_gold_weave',
+    name: 'Cyber Sovereign',
+    subtitle: 'Pro Pass · Forged carbon & 24K gold filament',
+    unlockLevel: 1,
+    requiresSub: true,
+    previewGradient: 'linear-gradient(135deg, #020617 0%, #ca8a04 52%, #fde047 100%)',
+    accentHex: '#fde047',
+  },
 ];
 
-export function isSkinUnlocked(skinId: WeaponSkinId, playerLevel: number): boolean {
+export function isSkinUnlocked(
+  skinId: WeaponSkinId,
+  playerLevel: number,
+  hasSubscription = false
+): boolean {
   const spec = WEAPON_SKINS.find((s) => s.id === skinId);
-  return playerLevel >= (spec?.unlockLevel ?? 1);
+  if (!spec) return true;
+  if (spec.requiresSub) return Boolean(hasSubscription);
+  return playerLevel >= spec.unlockLevel;
+}
+
+export function isWeaponUnlocked(weaponId: WeaponId, hasSubscription = false): boolean {
+  if (weaponId in PRIMARY_WEAPONS) {
+    return !PRIMARY_WEAPONS[weaponId as PrimaryId].premium || Boolean(hasSubscription);
+  }
+  if (weaponId in SECONDARY_WEAPONS) {
+    return !SECONDARY_WEAPONS[weaponId as SecondaryId].premium || Boolean(hasSubscription);
+  }
+  if (weaponId in MELEE_WEAPONS) {
+    return !MELEE_WEAPONS[weaponId as MeleeId].premium || Boolean(hasSubscription);
+  }
+  return true;
 }
 
 export interface PlayerTierSpec {
@@ -860,7 +1041,10 @@ export function recordMatchPerformance(input: MatchPerformanceInput): RecordedMa
   }
 
   const newlyUnlockedSkins = WEAPON_SKINS.filter(
-    (skin) => skin.unlockLevel > prevProgress.level && skin.unlockLevel <= nextProgress.level
+    (skin) =>
+      !skin.requiresSub &&
+      skin.unlockLevel > prevProgress.level &&
+      skin.unlockLevel <= nextProgress.level
   );
 
   return {
